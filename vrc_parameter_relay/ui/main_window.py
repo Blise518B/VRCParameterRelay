@@ -121,6 +121,11 @@ class MainWindow(QMainWindow):
         self.fixed = fixed if fixed is not None else FixedLink(core.store, web)
         self.cards: dict[str, ControlCard] = {}      # control id -> card
         self.param_items: dict[str, QTreeWidgetItem] = {}
+        # "Find by using it" in the parameter dock (core.finder does the work)
+        self._finding = False
+        self._find_cands: dict[str, dict] = {}
+        self._find_order: list[str] = []
+        self._find_best: Optional[str] = None
         self.guest_count = 0
         self.guest_names: list[str] = []
 
@@ -160,6 +165,7 @@ class MainWindow(QMainWindow):
         self._rebuild_board()
         self._refresh_params(core.param_snapshot())
         self._refresh_pause_btn()
+        self._refresh_find_btn()
         self._whats_new_checked = False  # shown on the window's first appearance
         self._start_update_check()
 
@@ -497,10 +503,26 @@ class MainWindow(QMainWindow):
         self.search = QLineEdit(placeholderText="Filter parameters…")
         self.search.textChanged.connect(self._apply_filter)
         search_row.addWidget(self.search)
+        # only while the worn avatar is shown: the search needs VRChat
+        self.find_btn = QPushButton("Find", objectName="FindBtn", checkable=True)
+        self.find_btn.setCursor(Qt.PointingHandCursor)
+        self.find_btn.setToolTip("Flip something in VRChat's menu and see which "
+                                 "parameter it is")
+        self.find_btn.clicked.connect(self._toggle_find)
+        self.find_btn.setVisible(False)
+        search_row.addWidget(self.find_btn)
         lay.addLayout(search_row)
+        self.find_status = QLabel(objectName="FindStatus")
+        self.find_status.setWordWrap(True)
+        self.find_status.setStyleSheet(
+            "color:#eafff0; font-size:12px; font-weight:600; padding:0 12px;")
+        self.find_status.setVisible(False)
+        lay.addWidget(self.find_status)
+        self._find_timer = QTimer(self, interval=200)
+        self._find_timer.timeout.connect(self._tick_find)
 
         self.tree = ParamTree()
-        self.tree.setHeaderLabels(["Parameter", "Type", "Value"])
+        self.tree.setHeaderLabels(["Parameter", "Type", "Value", "×"])
         self.tree.setRootIsDecorated(False)
         self.tree.setAlternatingRowColors(True)
         self.tree.setTextElideMode(Qt.ElideRight)
@@ -511,8 +533,12 @@ class MainWindow(QMainWindow):
         header.setSectionResizeMode(0, QHeaderView.Stretch)  # name column absorbs resizes
         header.setSectionResizeMode(1, QHeaderView.Fixed)
         header.setSectionResizeMode(2, QHeaderView.Fixed)
+        header.setSectionResizeMode(3, QHeaderView.Fixed)
         self.tree.setColumnWidth(1, 52)
         self.tree.setColumnWidth(2, 76)
+        self.tree.setColumnWidth(3, 40)
+        self.tree.headerItem().setToolTip(3, "How often it changed since you pressed Find")
+        self.tree.setColumnHidden(3, True)  # only while finding
         self.tree.itemDoubleClicked.connect(self._add_from_item)
         lay.addWidget(self.tree)
 
@@ -559,8 +585,10 @@ class MainWindow(QMainWindow):
                 f"{c} control{'s' if c != 1 else ''} followed", 20000)
         elif t in ("avatar", "board"):
             self._rebuild_board()
+            self._refresh_find_btn()
         elif t == "vrc_status":
             self._update_vrc_chip(event)
+            self._refresh_find_btn()
         elif t == "settings_changed":   # from the admin panel
             self.apply_changed_settings(event.get("keys") or ())
         elif t in ("tunnel", "fixed_link"):
@@ -637,7 +665,7 @@ class MainWindow(QMainWindow):
             box.delete_requested.connect(self._delete_category)
             box.control_dropped.connect(self.core.move_control_to_category)
             box.param_dropped.connect(self._param_dropped)
-            box.param_onto_card.connect(self.core.repoint_control)
+            box.param_onto_card.connect(self._param_onto_card)
             box.category_dropped.connect(self.core.move_category)
             box.category_drag_over.connect(self._show_cat_ghost)
             box.category_drag_done.connect(self._clear_cat_ghost)
@@ -820,7 +848,8 @@ class MainWindow(QMainWindow):
         if not control:
             return
         dlg = ParamPickerDialog(self, self.core.param_snapshot(), control["param"],
-                                missing=control["param"] in self.core.missing_params())
+                                missing=control["param"] in self.core.missing_params(),
+                                finder=self.core.finder if self.core.is_live else None)
         if dlg.exec() == QDialog.Accepted and dlg.chosen():
             self.core.repoint_control(control_id, dlg.chosen())
 
@@ -829,6 +858,7 @@ class MainWindow(QMainWindow):
     def _refresh_params(self, params: dict[str, dict]) -> None:
         self.tree.clear()
         self.param_items.clear()
+        self._find_order = []  # a search re-sorts the rebuilt list on its next tick
         for name in sorted(params):
             self._update_param_row(name, params[name]["ptype"], params[name]["value"])
         self._apply_filter()
@@ -854,7 +884,83 @@ class MainWindow(QMainWindow):
 
     def _apply_filter_item(self, item: QTreeWidgetItem) -> None:
         needle = self.search.text().lower().strip()
-        item.setHidden(bool(needle) and needle not in item.text(0).lower())
+        hidden = bool(needle) and needle not in item.text(0).lower()
+        if self._finding:  # only what changed since Find, on top of the filter
+            hidden = hidden or item.data(0, Qt.UserRole) not in self._find_cands
+        item.setHidden(hidden)
+
+    # -- Find by using it ---------------------------------------------------------
+
+    def _refresh_find_btn(self) -> None:
+        live = self.core.is_live
+        self.find_btn.setVisible(live)
+        if not live and self._finding:
+            self.core.finder.stop()
+            self._end_find_view()
+
+    def _toggle_find(self) -> None:
+        if self._finding:
+            self.core.finder.stop()
+            self._end_find_view()
+            return
+        self.core.finder.start()
+        self._finding = True
+        self._find_cands, self._find_order, self._find_best = {}, [], None
+        self.find_btn.setText("Stop")
+        self.find_btn.setChecked(True)
+        self.find_status.setVisible(True)
+        self.tree.setColumnHidden(3, False)
+        self._apply_filter()
+        self._tick_find()
+        self._find_timer.start()
+
+    def _tick_find(self) -> None:
+        finder = self.core.finder
+        if not finder.active:  # stopped elsewhere (avatar change, the picker)
+            self._end_find_view()
+            return
+        phase = finder.phase()
+        cands = finder.candidates() if phase == "watching" else []
+        if phase == "listening":
+            self.find_status.setText("Keep still for a moment…")
+        elif not cands:
+            self.find_status.setText("Now flip it in VRChat's menu, two or three times.")
+        else:
+            self.find_status.setText("Best match on top: double-click it or drag "
+                                     "it into a group.")
+        self._find_cands = {c["name"]: c for c in cands}
+        order = [c["name"] for c in cands if c["name"] in self.param_items]
+        for name in order:
+            self.param_items[name].setText(3, f"{self._find_cands[name]['changes']}×")
+        if order == self._find_order:
+            return
+        current = self.tree.currentItem()
+        for pos, name in enumerate(order):  # candidates to the top, best first
+            item = self.param_items[name]
+            index = self.tree.indexOfTopLevelItem(item)
+            if index != pos:
+                self.tree.takeTopLevelItem(index)
+                self.tree.insertTopLevelItem(pos, item)
+        self._find_order = order
+        self._apply_filter()
+        best = order[0] if order else None
+        if best and best != self._find_best:  # preselect a new best match
+            self._find_best = best
+            current = self.param_items[best]
+        if current is not None and not current.isHidden():
+            self.tree.setCurrentItem(current)
+
+    def _end_find_view(self) -> None:
+        self._find_timer.stop()
+        was_finding = self._finding
+        self._finding = False
+        self._find_cands, self._find_order, self._find_best = {}, [], None
+        self.find_btn.setChecked(False)
+        self.find_btn.setText("Find")
+        self.find_status.setVisible(False)
+        self.tree.setColumnHidden(3, True)
+        if was_finding:  # back to the full list in name order
+            self._refresh_params(self.core.param_snapshot())
 
     def _add_from_item(self, item: QTreeWidgetItem) -> None:
         """Double-click: add instantly with defaults to the last-used category.
@@ -870,11 +976,25 @@ class MainWindow(QMainWindow):
             return
         self.core.add_control(name, self.core.default_kind(ptype),
                               category=self._last_category())
+        self._found_and_added()
+
+    def _found_and_added(self) -> None:
+        """A card made from a search ends it: the next search has to start
+        from a fresh listen, or the parameter just found stays on top."""
+        if self._finding:
+            self.core.finder.stop()
+            self._end_find_view()
+
+    def _param_onto_card(self, control_id: str, param: str) -> None:
+        """A parameter dropped onto a grey card re-points it."""
+        self.core.repoint_control(control_id, param)
+        self._found_and_added()
 
     def _param_dropped(self, param: str, ptype: str, cat_id: str, index: int) -> None:
         self._last_cat = cat_id
         self.core.add_control(param, self.core.default_kind(ptype),
                               category=cat_id, index=index)
+        self._found_and_added()
 
     def _last_category(self) -> str:
         cats = self.core.board["categories"]

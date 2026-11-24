@@ -27,6 +27,12 @@ forwarding, no accounts, no setup.
   `VF_x7Kq2LmA_Hoodie` style). A control whose parameter is
   gone turns grey — drop a parameter onto it (or ⋯ → *Change parameter…*)
   to point it at another one
+- **Find** a parameter by using it: press *Find* in the parameter panel (or
+  in *Change parameter…*), keep still for a moment, then flip the thing in
+  VRChat's menu two or three times — it comes out on top. Parameters that move
+  by themselves (physbones, contacts, face tracking, VRChat's own) stay out.
+  Handy for VRCFury's SPS socket toggles, which are all called
+  `VF_<code>_Socket` since VRCFury 1.1490
 - Number (Int) parameters work as toggles and hold buttons too — each one
   sets its own value (Outfit = 1, 2, 3 …) and they switch each other off,
   just like VRChat's own menu
@@ -68,6 +74,10 @@ unsigned exe — *More info → Run anyway*.
 - Cloudflare quick-tunnel links (Link settings) change when you restart the
   app; the fixed link doesn't
 - On Linux, use the AppImage from Releases
+- VRCFury makes no promise that the parameter names it generates stay the
+  same between uploads. For anything you put on a board, tick *Use a global
+  parameter* on the VRCFury toggle (SPS sockets get that option after
+  VRCFury 1.1512) and give it a name of your own: that name never changes
 - Something acting up? *⚙ Settings → Export debug log* saves a file to your
   Downloads folder (parameters, boards, settings — passwords and share links
   left out) that you can send along with a bug report

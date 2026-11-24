@@ -151,6 +151,14 @@ QPushButton#SyncBtn {
     color: #cfe3d4; border-color: %(edge)s;
 }
 QPushButton#SyncBtn:hover { background: #142418; color: #eafff0; }
+QPushButton#FindBtn {
+    font-size: 13px; font-weight: 600; padding: 5px 14px;
+    color: #cfe3d4; border-color: %(edge)s;
+}
+QPushButton#FindBtn:hover { background: #142418; color: #eafff0; }
+QPushButton#FindBtn:checked {
+    background: %(accent)s; border-color: %(accent)s; color: #04150b;
+}
 
 QLabel#LiveBadge {
     border-radius: 9px; padding: 1px 9px; font-size: 11px; font-weight: 700;
@@ -380,6 +388,14 @@ QPushButton#SyncBtn {
     color: #9fb3a6; border-color: #243029;
 }
 QPushButton#SyncBtn:hover { background: #0d1712; color: #4af58c; border-color: #4af58c; }
+QPushButton#FindBtn {
+    font-size: 13px; font-weight: 600; padding: 5px 14px;
+    color: #9fb3a6; border-color: #243029;
+}
+QPushButton#FindBtn:hover { background: #0d1712; color: #4af58c; border-color: #4af58c; }
+QPushButton#FindBtn:checked {
+    background: #4af58c; border-color: #4af58c; color: #04120a;
+}
 
 QLabel#LiveBadge {
     border-radius: 9px; padding: 1px 9px; font-size: 11px; font-weight: 700;

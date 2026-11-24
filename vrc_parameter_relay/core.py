@@ -31,6 +31,7 @@ import re
 import threading
 from typing import Any, Callable, Iterable, Optional
 
+from .finder import ParamFinder
 from .store import (
     CATEGORY_COLORS, Store, new_control_id, normalize_profile, short_avatar_name,
 )
@@ -175,6 +176,8 @@ class AppCore:
         # tagged controls already logged as "can't follow" for this list:
         # the fallback poll re-checks every 10 s and must not log them again
         self._unfollowed_logged: set[str] = set()
+        # "Find by using it": which parameter the person flips in VRChat
+        self.finder = ParamFinder()
         self._profile_disk_mtime = (store.profile_mtime(self.avatar_id)
                                     if self.avatar_id else 0.0)
         self._seed_params_from_profile()
@@ -305,6 +308,8 @@ class AppCore:
             prev = self.params.get(name)
             self.params[name] = {"ptype": ptype, "value": value}
         if not prev or prev["value"] != value or prev["ptype"] != ptype:
+            if not prev or prev["value"] != value:
+                self.finder.note(name, ptype, value)
             self.emit({"t": "param", "name": name, "ptype": ptype, "value": value})
 
     def _on_avatar_change(self, avatar_id: str) -> None:
@@ -314,6 +319,7 @@ class AppCore:
                 return  # same live avatar re-confirmed; don't disturb the view
             self.live_avatar_id = avatar_id
             self.store.set("last_avatar_id", avatar_id)
+        self.finder.stop()  # a search was about the avatar that's gone now
         log.info("live avatar changed: %s", avatar_id)
         if not self.open_avatar(avatar_id):
             # already viewing it (e.g. opened offline before VRChat caught up)
@@ -509,6 +515,7 @@ class AppCore:
         """Optimistic echo for values WE sent. Unlike _on_osc_param it always
         emits: a set that lands on the current value still needs its delta —
         it is the only confirmation web clients get for a set_value."""
+        self.finder.note_sent(name)
         with self._lock:
             self.params[name] = {"ptype": ptype, "value": value}
         self.emit({"t": "param", "name": name, "ptype": ptype, "value": value})

@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 from typing import Optional
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from ..core import strip_vrcfury
+from ..core import strip_vrcfury, vrcfury_tag
 from ..webserver import compose_public_url, lan_ip, normalize_public_url
 
 KIND_CHOICES = {
@@ -135,13 +135,23 @@ class ControlDialog(QDialog):
 class ParamPickerDialog(QDialog):
     """⋯ → Change parameter…: point a card at another parameter of the
     avatar. For a card whose parameter is gone, the filter starts on its
-    name without the VRCFury tag, so the renamed candidates are on top."""
+    name without the VRCFury tag, so the renamed candidates are on top.
+
+    With a `finder` (only while the worn avatar is shown) it also offers
+    Find: flip the thing in VRChat and what changed comes to the top - the
+    way to find a VRCFury SPS socket, whose new name has nothing to filter
+    on (VF_<hash>_Socket)."""
 
     def __init__(self, parent: QWidget, params: dict[str, dict], current: str,
-                 missing: bool) -> None:
+                 missing: bool, finder=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Change parameter")
         self.setMinimumSize(380, 440)
+        self._finder = finder
+        self._finding = False
+        self._find_cands: dict[str, dict] = {}
+        self._find_order: list[str] = []
+        self._find_best: Optional[str] = None
         lay = QVBoxLayout(self)
         lay.setSpacing(8)
         now = QLabel(
@@ -152,27 +162,59 @@ class ParamPickerDialog(QDialog):
         keep = QLabel("The card keeps its label, category and values.")
         keep.setStyleSheet("color:#8ba58f; font-size:12px;")
         lay.addWidget(keep)
+        row = QHBoxLayout()
         self.filter = QLineEdit(placeholderText="Filter parameters…")
         self.filter.setClearButtonEnabled(True)
-        lay.addWidget(self.filter)
+        row.addWidget(self.filter, 1)
+        self.find_btn = QPushButton("Find", objectName="FindBtn", checkable=True)
+        self.find_btn.setCursor(Qt.PointingHandCursor)
+        self.find_btn.setToolTip("Flip it in VRChat's menu and see which parameter it is")
+        self.find_btn.clicked.connect(self._toggle_find)
+        self.find_btn.setVisible(finder is not None)
+        row.addWidget(self.find_btn)
+        lay.addLayout(row)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setStyleSheet("color:#eafff0; font-size:12px; font-weight:600;")
+        self.status.setVisible(False)
+        lay.addWidget(self.status)
         self.list = QListWidget()
+        self._items: dict[str, QListWidgetItem] = {}
         for name in sorted(params, key=lambda n: (n.lower(), n)):
             if name == current:
                 continue
-            item = QListWidgetItem(f"{name}    ({params[name].get('ptype') or '?'})")
+            text = f"{name}    ({params[name].get('ptype') or '?'})"
+            item = QListWidgetItem(text)
             item.setData(Qt.UserRole, name)
+            item.setData(Qt.UserRole + 1, text)  # the text outside a search
             item.setToolTip(name)
             self.list.addItem(item)
+            self._items[name] = item
         self.list.itemDoubleClicked.connect(lambda _item: self.accept())
         lay.addWidget(self.list, 1)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         lay.addWidget(self.buttons)
+        self._timer = QTimer(self, interval=200)
+        self._timer.timeout.connect(self._tick_find)
         self.filter.textChanged.connect(self._apply_filter)
         self.list.currentItemChanged.connect(self._update_ok)
         self.filter.setText(strip_vrcfury(current) if missing else "")
         self._apply_filter()
+        # no VRCFury parameter carries the old name anymore (an SPS socket is
+        # just VF_<hash>_Socket since VRCFury 1.1490; what the filter still
+        # shows is then something else, OGB/Socket/<name>/... say): point at Find
+        base = strip_vrcfury(current)
+        renamed_away = missing and bool(vrcfury_tag(current)) and not any(
+            vrcfury_tag(n) and strip_vrcfury(n) == base for n in params)
+        if renamed_away or (missing and self.filter.text() and not self.chosen()):
+            hint = ("No VRCFury parameter has that name anymore." if renamed_away
+                    else "Nothing has that name anymore.")
+            if finder is not None:
+                hint += " Press Find and flip it in VRChat."
+            self.status.setText(hint)
+            self.status.setVisible(True)
         self.filter.setFocus()
 
     def _apply_filter(self) -> None:
@@ -180,7 +222,10 @@ class ParamPickerDialog(QDialog):
         first = None
         for i in range(self.list.count()):
             item = self.list.item(i)
-            hidden = bool(needle) and needle not in item.data(Qt.UserRole).lower()
+            name = item.data(Qt.UserRole)
+            hidden = bool(needle) and needle not in name.lower()
+            if self._finding:  # only what changed since Find
+                hidden = hidden or name not in self._find_cands
             item.setHidden(hidden)
             if not hidden and first is None:
                 first = item
@@ -188,6 +233,91 @@ class ParamPickerDialog(QDialog):
         if current is None or current.isHidden():
             self.list.setCurrentItem(first)
         self._update_ok()
+
+    # -- Find by using it -----------------------------------------------------
+
+    def _toggle_find(self) -> None:
+        if self._finding:
+            self._finder.stop()
+            self._end_find()
+            return
+        self._finder.start()
+        self._finding = True
+        self._find_cands, self._find_order, self._find_best = {}, [], None
+        self.find_btn.setText("Stop")
+        self.find_btn.setChecked(True)
+        self.status.setVisible(True)
+        # the name filter would hide what the search finds (VF_<hash>_Socket)
+        self.filter.setText("")
+        self._apply_filter()
+        self._tick_find()
+        self._timer.start()
+
+    def _tick_find(self) -> None:
+        if not self._finder.active:  # stopped elsewhere (avatar change)
+            self._end_find()
+            return
+        phase = self._finder.phase()
+        cands = self._finder.candidates() if phase == "watching" else []
+        if phase == "listening":
+            self.status.setText("Keep still for a moment…")
+        elif not cands:
+            self.status.setText("Now flip it in VRChat's menu, two or three times.")
+        else:
+            self.status.setText("Best match on top: pick it and press OK.")
+        self._find_cands = {c["name"]: c for c in cands}
+        order = [c["name"] for c in cands if c["name"] in self._items]
+        for name in order:
+            c = self._find_cands[name]
+            # the count first: long names would push it out of sight
+            self._items[name].setText(
+                f"{c['changes']}×   {name}    ({c['ptype']}) · {_short_value(c['value'])}")
+        if order == self._find_order:
+            return
+        current = self.list.currentItem()
+        for pos, name in enumerate(order):  # candidates to the top, best first
+            item = self._items[name]
+            row = self.list.row(item)
+            if row != pos:
+                self.list.takeItem(row)
+                self.list.insertItem(pos, item)
+        self._find_order = order
+        best = order[0] if order else None
+        if best and best != self._find_best:  # preselect a new best match
+            self._find_best = best
+            current = self._items[best]
+        self._apply_filter()
+        if current is not None and not current.isHidden():
+            self.list.setCurrentItem(current)
+
+    def _end_find(self) -> None:
+        self._timer.stop()
+        if not self._finding:
+            return
+        self._finding = False
+        chosen = self.chosen()
+        self._find_cands, self._find_order, self._find_best = {}, [], None
+        self.find_btn.setChecked(False)
+        self.find_btn.setText("Find")
+        self.status.setVisible(False)
+        # back to name order, the texts as they were
+        items = sorted(self._items.items(), key=lambda kv: (kv[0].lower(), kv[0]))
+        for row, (_name, item) in enumerate(items):
+            item.setText(item.data(Qt.UserRole + 1))
+            index = self.list.row(item)
+            if index != row:
+                self.list.takeItem(index)
+                self.list.insertItem(row, item)
+        self._apply_filter()
+        if chosen in self._items and not self._items[chosen].isHidden():
+            self.list.setCurrentItem(self._items[chosen])
+
+    def done(self, result: int) -> None:  # noqa: D401 - Qt override
+        if self._finding:
+            self._finder.stop()
+            self._finding = False
+        self._timer.stop()
+        super().done(result)
 
     def _update_ok(self, *_args) -> None:
         item = self.list.currentItem()
@@ -197,6 +327,14 @@ class ParamPickerDialog(QDialog):
     def chosen(self) -> Optional[str]:
         item = self.list.currentItem()
         return item.data(Qt.UserRole) if item is not None and not item.isHidden() else None
+
+
+def _short_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return f"{value:.2f}"
+    return str(value)
 
 
 def _fold_button() -> QPushButton:
