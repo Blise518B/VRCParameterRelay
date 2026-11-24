@@ -20,44 +20,31 @@ it looks like a click:
      toward the menu);
   3. Bool / Int values that flickered more often than anyone clicks.
 
-Some names are never candidates: VRChat's built-in parameters (gestures
-change as soon as the hands go to the menu), OGB haptics receivers (only
-ever set by contacts) and VRCFury's sync plumbing (SyncData / SyncIndex
-carriers and the .../Latched copies that flip along with the real toggle).
-Values the relay itself sends are left out as well.
+Some names are never candidates (param_filters.NEVER_FLIPPED): VRChat's
+built-in parameters (gestures change as soon as the hands go to the menu),
+PhysBone states and physics assets, SPS haptics receivers, ShockOSC's and
+OGP's, and VRCFury's internals (its sync carriers and the .../Latched copies
+that flip along with the real toggle). Values the relay itself sends are
+left out as well.
 
 The person picks from the list; nothing is assigned here. Thread-safe:
 note() runs on the OSC thread, the views read candidates() on the UI thread.
 """
 from __future__ import annotations
 
-import re
 import threading
 import time
 from typing import Any, Callable, Optional
 
+from .param_filters import NEVER_FLIPPED, group_of
+
 LISTEN_SECONDS = 2.0
 MAX_FLIPS = 12  # more switches than anyone clicks during one search
-
-# https://creators.vrchat.com/avatars/animator-parameters/#parameters
-VRCHAT_BUILTINS = frozenset({
-    "IsLocal", "PreviewMode", "Viseme", "Voice", "GestureLeft", "GestureRight",
-    "GestureLeftWeight", "GestureRightWeight", "AngularY", "VelocityX",
-    "VelocityY", "VelocityZ", "VelocityMagnitude", "Upright", "Grounded",
-    "Seated", "AFK", "TrackingType", "VRMode", "MuteSelf", "InStation",
-    "Earmuffs", "IsOnFriendsList", "AvatarVersion", "IsAnimatorEnabled",
-    "ScaleModified", "ScaleFactor", "ScaleFactorInverse", "EyeHeightAsMeters",
-    "EyeHeightAsPercent",
-})
-
-# VRCFury's parameter compressor: VF_<hash>_SyncDataBool3, VF39_SyncIndex0, ...
-_SYNC_PLUMBING = re.compile(r"(?:^|_)(?:SyncDataBool|SyncDataNum|SyncIndex)\d+$")
 
 
 def never_a_candidate(name: str) -> bool:
     """Parameters nobody flips from a menu: left out of every search."""
-    return (name in VRCHAT_BUILTINS or name.startswith("OGB/")
-            or name.endswith("/Latched") or bool(_SYNC_PLUMBING.search(name)))
+    return group_of(name) in NEVER_FLIPPED
 
 
 def _rank(rec: dict[str, Any]) -> tuple:

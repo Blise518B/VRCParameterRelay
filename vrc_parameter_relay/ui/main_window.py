@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from PySide6.QtCore import QObject, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
     QDockWidget, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog,
@@ -22,9 +22,10 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, AUTHOR, GITHUB_URL, __version__, debug_export, resource_path, updater
+from .. import param_filters as pf
 from ..fixed_link import FixedLink
 from ..webserver import compose_public_url, normalize_public_url
-from .dialogs import ControlDialog, ParamPickerDialog, ShareDialog
+from .dialogs import ControlDialog, ParamPickerDialog, ShareDialog, _fold_button
 from .theme import (
     DEFAULT_FONT, DEFAULT_THEME, FONT_GROUPS, THEME_LABELS, THEME_ORDER,
     accent_of, build_qss,
@@ -32,7 +33,7 @@ from .theme import (
 from .whats_new import WhatsNewDialog
 from .whats_new import should_show as whats_new_due
 from .whats_new import unseen as unseen_news
-from .widgets import CategoryBox, ControlCard, ParamTree, drag_ghost
+from .widgets import CategoryBox, ControlCard, FlowLayout, ParamTree, drag_ghost
 
 # settings whose change means: switch what carries the link
 LINK_KEYS = {"public_url", "share_method", "tunnel_provider", "ngrok_authtoken",
@@ -126,6 +127,11 @@ class MainWindow(QMainWindow):
         self._find_cands: dict[str, dict] = {}
         self._find_order: list[str] = []
         self._find_best: Optional[str] = None
+        # the "Hide:" chips: known groups (param_filters) left out of the list
+        self._hidden_groups = set(pf.hidden_from_setting(
+            core.store.settings.get(pf.SETTING_KEY)))
+        self._on_board: set[str] = set()  # never hidden: it's on the board
+        self._chips_open = False
         self.guest_count = 0
         self.guest_names: list[str] = []
 
@@ -521,6 +527,49 @@ class MainWindow(QMainWindow):
         self._find_timer = QTimer(self, interval=200)
         self._find_timer.timeout.connect(self._tick_find)
 
+        # known parameters nobody puts on a board (VRChat's own, GoGo Loco,
+        # face tracking, PhysBones, ...): hidden by default, one fold line
+        # says how many; it opens the chips (OGP's, same groups)
+        self.filter_area = QWidget()
+        fl = QVBoxLayout(self.filter_area)
+        fl.setContentsMargins(12, 0, 12, 0)
+        fl.setSpacing(4)
+        self.filter_fold = _fold_button()
+        self.filter_fold.setToolTip("Known parameters nobody puts on a board are "
+                                    "left out of the list. A filter search still "
+                                    "finds them.")
+        self.filter_fold.clicked.connect(self._toggle_filter_chips)
+        fl.addWidget(self.filter_fold)
+        self.chip_box = QWidget()
+        flow = FlowLayout(self.chip_box, margin=0, spacing=6)
+        hide_lbl = QLabel("Hide:")
+        hide_lbl.setStyleSheet("color:#8ba58f; font-size:12px;")
+        hide_lbl.setFixedHeight(24)
+        flow.addWidget(hide_lbl)
+        self.filter_chips: dict[str, QPushButton] = {}
+        for group in pf.GROUPS:
+            chip = QPushButton(group.label, objectName="FilterChip", checkable=True)
+            chip.setChecked(group.key in self._hidden_groups)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setToolTip(f"{group.tip} Lit: left out of the list (a filter "
+                            "search still finds them).")
+            chip.toggled.connect(lambda on, k=group.key: self._set_group_hidden(k, on))
+            chip.setVisible(False)
+            flow.addWidget(chip)
+            self.filter_chips[group.key] = chip
+        self.show_all_btn = QPushButton("Show everything", objectName="GhostBtn")
+        self.show_all_btn.setCursor(Qt.PointingHandCursor)
+        self.show_all_btn.setToolTip("Turn every filter off: list every parameter "
+                                     "the avatar has.")
+        self.show_all_btn.clicked.connect(self._show_everything)
+        flow.addWidget(self.show_all_btn)
+        self.chip_box.setVisible(False)
+        fl.addWidget(self.chip_box)
+        self.filter_area.setVisible(False)
+        lay.addWidget(self.filter_area)
+        self._summary_timer = QTimer(self, singleShot=True, interval=150)
+        self._summary_timer.timeout.connect(self._update_filter_summary)
+
         self.tree = ParamTree()
         self.tree.setHeaderLabels(["Parameter", "Type", "Value", "×"])
         self.tree.setRootIsDecorated(False)
@@ -635,6 +684,9 @@ class MainWindow(QMainWindow):
     # -- board ---------------------------------------------------------------------
 
     def _rebuild_board(self) -> None:
+        self._on_board = {c["param"] for c in self.core.board["controls"]}
+        if self.param_items:
+            self._apply_filter()
         board = self.core.board
         self._refresh_avatar_header()
 
@@ -873,6 +925,7 @@ class MainWindow(QMainWindow):
             self.tree.addTopLevelItem(item)
             self.param_items[name] = item
             self._apply_filter_item(item)
+            self._summary_timer.start()
         else:
             item.setText(1, ptype)
             item.setText(2, _fmt(value))
@@ -881,13 +934,88 @@ class MainWindow(QMainWindow):
     def _apply_filter(self) -> None:
         for item in self.param_items.values():
             self._apply_filter_item(item)
+        self._update_filter_summary()
 
     def _apply_filter_item(self, item: QTreeWidgetItem) -> None:
+        name = item.data(0, Qt.UserRole)
         needle = self.search.text().lower().strip()
-        hidden = bool(needle) and needle not in item.text(0).lower()
+        match = not needle or needle in item.text(0).lower()
         if self._finding:  # only what changed since Find, on top of the filter
-            hidden = hidden or item.data(0, Qt.UserRole) not in self._find_cands
-        item.setHidden(hidden)
+            item.setHidden(not match or name not in self._find_cands)
+            self._dim_row(item, None)
+            return
+        group = self._filtered_out(name)
+        # a hidden group stays out of the list; a search still finds it (dimmed)
+        item.setHidden(not match or (group is not None and not needle))
+        self._dim_row(item, group if needle else None)
+
+    # -- the "Hide:" chips ----------------------------------------------------------
+
+    def _filtered_out(self, name: str) -> Optional[str]:
+        """The hidden group `name` is in, or None. A parameter on the board is
+        never filtered out."""
+        group = pf.group_of(name)
+        if group in self._hidden_groups and name not in self._on_board:
+            return group
+        return None
+
+    def _dim_row(self, item: QTreeWidgetItem, group: Optional[str]) -> None:
+        name = item.data(0, Qt.UserRole)
+        if group is None:
+            for col in range(4):
+                item.setData(col, Qt.ForegroundRole, None)
+            item.setToolTip(0, name)
+            return
+        for col in range(4):
+            item.setForeground(col, QColor("#5f6f64"))
+        item.setToolTip(0, f"{name}\nLeft out by the “{pf.BY_KEY[group].label}” "
+                           "filter, listed because it matches your search.")
+
+    def _update_filter_summary(self) -> None:
+        counts: dict[Optional[str], int] = {}
+        hiding = 0
+        for name in self.param_items:
+            key = pf.group_of(name)
+            counts[key] = counts.get(key, 0) + 1
+            if self._filtered_out(name):
+                hiding += 1
+        any_lit = False
+        for key, chip in self.filter_chips.items():
+            n = counts.get(key, 0)
+            chip.setText(f"{pf.BY_KEY[key].label} · {n}")
+            chip.setVisible(n > 0)
+            any_lit = any_lit or (n > 0 and chip.isChecked())
+        self.show_all_btn.setEnabled(any_lit)
+        known = any(counts.get(k, 0) for k in pf.GROUP_KEYS)
+        self.filter_area.setVisible(known and not self._finding)
+        arrow = "▾" if self._chips_open else "▸"
+        self.filter_fold.setText(
+            f"{arrow} Hiding {hiding:,} known parameter{'s' if hiding != 1 else ''}"
+            if hiding else f"{arrow} Filters: showing everything")
+
+    def _toggle_filter_chips(self) -> None:
+        self._chips_open = not self._chips_open
+        self.chip_box.setVisible(self._chips_open)
+        self._update_filter_summary()
+
+    def _set_group_hidden(self, key: str, on: bool) -> None:
+        if (key in self._hidden_groups) == bool(on):
+            return
+        if on:
+            self._hidden_groups.add(key)
+        else:
+            self._hidden_groups.discard(key)
+        self.core.store.set(pf.SETTING_KEY, pf.setting_from_hidden(self._hidden_groups))
+        self._apply_filter()
+
+    def _show_everything(self) -> None:
+        self._hidden_groups.clear()
+        for chip in self.filter_chips.values():
+            chip.blockSignals(True)
+            chip.setChecked(False)
+            chip.blockSignals(False)
+        self.core.store.set(pf.SETTING_KEY, pf.setting_from_hidden(self._hidden_groups))
+        self._apply_filter()
 
     # -- Find by using it ---------------------------------------------------------
 
@@ -910,7 +1038,7 @@ class MainWindow(QMainWindow):
         self.find_btn.setChecked(True)
         self.find_status.setVisible(True)
         self.tree.setColumnHidden(3, False)
-        self._apply_filter()
+        self._apply_filter()  # the filter line hides itself while finding
         self._tick_find()
         self._find_timer.start()
 

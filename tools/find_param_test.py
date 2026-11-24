@@ -56,7 +56,7 @@ LIVE = [
     ("VF_Zz99Yy88_SyncDataNum0", "Int", 0), ("VF_Zz99Yy88_SyncIndex0", "Int", 0),
     ("OGB/Socket/Mouth/TouchSelf", "Float", 0.0),
     ("Tail_Angle", "Float", 0.0), ("Tail_IsGrabbed", "Bool", False),
-    ("Arm_Squish", "Float", 0.0), ("Blink_Contact", "Bool", False),
+    ("Arm_Contact", "Float", 0.0), ("Blink_Contact", "Bool", False),
     ("v2/JawOpen", "Float", 0.0), ("HW_TimeM", "Int", 41), ("Hoodie", "Bool", False),
 ]
 
@@ -118,7 +118,7 @@ def flipping(feed, clock: Clock, flips: list[tuple[str, str]]) -> None:
     the avatar keeps moving and the hand goes to the menu."""
     for i in range(40):  # the arm reaching for the menu: a float that wiggles
         clock.t += 0.02
-        feed("Arm_Squish", "Float", (i % 7) / 7)
+        feed("Arm_Contact", "Float", (i % 7) / 7)
         feed("Tail_Angle", "Float", (i % 5) / 5)  # noise from the listen: ignored
     for i in range(30):  # a contact that flickers while the hand is near
         clock.t += 0.02
@@ -146,9 +146,12 @@ def finder_logic() -> None:
 
     for name in ("GestureLeft", "VelocityX", "AFK", "OGB/Socket/Mouth/TouchSelf",
                  "VF_Zz99Yy88_SyncDataNum0", "VF_Zz99Yy88_SyncIndex0",
-                 "VF39_SyncDataBool3", "VF_Q1w2E3r4_VF_Ab12Cd34_Socket/Latched"):
+                 "VF39_SyncDataBool3", "VF_Q1w2E3r4_VF_Ab12Cd34_Socket/Latched",
+                 "Tail_Angle", "Tail_IsGrabbed", "MPB_L_Squish1", "ShockOsc/Collar",
+                 "OGP/ToyConnected", "VF_1.1508.0"):
         check(f"never a candidate: {name}", never_a_candidate(name))
-    for name in (SOCKET_MOUTH, "Hoodie", "HW_TimeM", "Tail_Angle", "LowestBatterySync"):
+    for name in (SOCKET_MOUTH, "Hoodie", "HW_TimeM", "LowestBatterySync", "Go/Locomotion",
+                 "FacialExpressionsDisabled", "Arm_Contact"):
         check(f"can be a candidate: {name}", not never_a_candidate(name))
 
     finder.start()
@@ -160,7 +163,7 @@ def finder_logic() -> None:
     check("a clock that ticked once comes right after it",
           names[1:2] == ["HW_TimeM"], str(names))
     check("a wiggling float after the flips, a flickering contact last",
-          names[2:] == ["Arm_Squish", "Blink_Contact"], str(names))
+          names[2:] == ["Arm_Contact", "Blink_Contact"], str(names))
     check("noise from the listening phase never shows up",
           not {"Tail_Angle", "v2/JawOpen", "Tail_IsGrabbed"} & set(names))
     check("built-ins, OGB and VRCFury sync plumbing never show up",
@@ -225,6 +228,7 @@ def dock(window: MainWindow, core: AppCore, clock: Clock, shots: Path | None) ->
     check("Find starts a search", core.finder.active and btn.text() == "Stop")
     check("it says to keep still", window.find_status.text() == "Keep still for a moment…")
     check("the count column shows", not window.tree.isColumnHidden(3))
+    check("the filter line steps aside", window.filter_area.isHidden())
     visible = [window.tree.topLevelItem(i) for i in range(total)
                if not window.tree.topLevelItem(i).isHidden()]
     check("nothing is listed while listening", not visible, str(len(visible)))
@@ -242,7 +246,7 @@ def dock(window: MainWindow, core: AppCore, clock: Clock, shots: Path | None) ->
     rows = [window.tree.topLevelItem(i) for i in range(window.tree.topLevelItemCount())]
     shown = [r.text(0) for r in rows if not r.isHidden()]
     check("only what changed since Find is listed",
-          shown == [SOCKET_HIPS, "HW_TimeM", "Arm_Squish", "Blink_Contact"], str(shown))
+          shown == [SOCKET_HIPS, "HW_TimeM", "Arm_Contact", "Blink_Contact"], str(shown))
     check("it says what to do with it",
           window.find_status.text().startswith("Best match on top"))
     if shots:
@@ -254,10 +258,14 @@ def dock(window: MainWindow, core: AppCore, clock: Clock, shots: Path | None) ->
                                             for c in core.board["controls"]))
     check("…and ends the search", not core.finder.active and btn.text() == "Find"
           and window.find_status.isHidden() and window.tree.isColumnHidden(3))
-    names = [window.tree.topLevelItem(i).text(0) for i in range(window.tree.topLevelItemCount())]
-    check("the full list is back in name order", names == sorted(names)
-          and all(not window.tree.topLevelItem(i).isHidden() for i in range(len(names))),
-          str(names[:5]))
+    rows = [window.tree.topLevelItem(i) for i in range(window.tree.topLevelItemCount())]
+    names = [r.text(0) for r in rows]
+    check("the full list is back in name order, the Hide: filters as they were",
+          names == sorted(names)
+          and all(r.isHidden() == (window._filtered_out(r.text(0)) is not None)
+                  for r in rows), str(names[:5]))
+    check("Find hid the filter line while it ran; it's back",
+          not window.filter_area.isHidden())
 
     btn.click()
     pump(100)

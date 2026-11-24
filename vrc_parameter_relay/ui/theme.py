@@ -159,6 +159,20 @@ QPushButton#FindBtn:hover { background: #142418; color: #eafff0; }
 QPushButton#FindBtn:checked {
     background: %(accent)s; border-color: %(accent)s; color: #04150b;
 }
+QPushButton#FilterChip {
+    background: #131a15; border: 1px solid %(edge)s; border-radius: 10px;
+    padding: 2px 10px; color: #94a698; font-size: 12px;
+}
+QPushButton#FilterChip:hover { background: #142418; color: #b8ccbb; }
+QPushButton#FilterChip:checked {
+    background: #10331d; border-color: %(accent)s; color: #eafff0;
+}
+QPushButton#GhostBtn {
+    background: transparent; border: none; color: #8ba58f; font-size: 12px;
+    padding: 2px 6px;
+}
+QPushButton#GhostBtn:hover { color: #eafff0; }
+QPushButton#GhostBtn:disabled { color: #3d4a40; }
 
 QLabel#LiveBadge {
     border-radius: 9px; padding: 1px 9px; font-size: 11px; font-weight: 700;
@@ -396,6 +410,20 @@ QPushButton#FindBtn:hover { background: #0d1712; color: #4af58c; border-color: #
 QPushButton#FindBtn:checked {
     background: #4af58c; border-color: #4af58c; color: #04120a;
 }
+QPushButton#FilterChip {
+    background: #0b0f0c; border: 1px solid #243029; border-radius: 10px;
+    padding: 2px 10px; color: #9fb3a6; font-size: 12px;
+}
+QPushButton#FilterChip:hover { background: #0d1712; color: #c9d4cc; }
+QPushButton#FilterChip:checked {
+    background: #0d2a18; border-color: #4af58c; color: #eafff0;
+}
+QPushButton#GhostBtn {
+    background: transparent; border: none; color: #5f6f64; font-size: 12px;
+    padding: 2px 6px;
+}
+QPushButton#GhostBtn:hover { color: #4af58c; }
+QPushButton#GhostBtn:disabled { color: #2d3a31; }
 
 QLabel#LiveBadge {
     border-radius: 9px; padding: 1px 9px; font-size: 11px; font-weight: 700;

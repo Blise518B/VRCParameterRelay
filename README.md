@@ -27,6 +27,11 @@ forwarding, no accounts, no setup.
   `VF_x7Kq2LmA_Hoodie` style). A control whose parameter is
   gone turns grey — drop a parameter onto it (or ⋯ → *Change parameter…*)
   to point it at another one
+- The parameter panel leaves out known parameters nobody puts on a board —
+  VRChat's own, GoGo Loco, face tracking, PhysBone states, SPS haptics,
+  VRCFury's internals. *Hiding N known parameters* opens a chip per group to
+  bring one back; a filter search still finds them, and a parameter on your
+  board is never hidden
 - **Find** a parameter by using it: press *Find* in the parameter panel (or
   in *Change parameter…*), keep still for a moment, then flip the thing in
   VRChat's menu two or three times — it comes out on top. Parameters that move
