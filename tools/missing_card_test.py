@@ -175,7 +175,7 @@ def main() -> None:
     pump(200)
     msg = window.statusBar().currentMessage()
     check("status bar says the controls followed",
-          msg == "VRCFury renumbered 1 parameter — 2 controls followed", msg)
+          msg == "VRCFury renamed 1 parameter — 2 controls followed", msg)
 
     # -- admin panel ---------------------------------------------------------------
     core._on_full_sync(AVATAR, BUILTINS + [("Hoodie_v3", "Bool", False), ("Outfit", "Int", 0),

@@ -6,6 +6,29 @@ import logging
 import os
 import sys
 
+LOG_FILE = "vrc_parameter_relay.log"
+# The log file is capped: past this it moves to .log.1 (replacing the older
+# one) and starts fresh, so it never takes more than about twice this.
+LOG_MAX_BYTES = 5_000_000
+
+
+def setup_logging(verbose: bool = False) -> None:
+    """Log to the console, or - in the windowed build, which has none - to
+    a capped file in the data folder."""
+    log_kwargs: dict = {
+        "level": logging.DEBUG if verbose else logging.INFO,
+        "format": "%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    }
+    if sys.stderr is None:  # windowed (no-console) PyInstaller build
+        from logging.handlers import RotatingFileHandler
+
+        from .store import data_dir
+        data_dir().mkdir(parents=True, exist_ok=True)
+        log_kwargs["handlers"] = [RotatingFileHandler(
+            data_dir() / LOG_FILE, maxBytes=LOG_MAX_BYTES, backupCount=1,
+            encoding="utf-8", delay=True)]
+    logging.basicConfig(**log_kwargs)
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="vrc_parameter_relay")
@@ -18,15 +41,7 @@ def main() -> int:
                         help="dev: render the window offscreen, save a PNG, exit")
     args = parser.parse_args()
 
-    log_kwargs: dict = {
-        "level": logging.DEBUG if args.verbose else logging.INFO,
-        "format": "%(asctime)s %(levelname)-7s %(name)s: %(message)s",
-    }
-    if sys.stderr is None:  # windowed (no-console) PyInstaller build
-        from .store import data_dir
-        data_dir().mkdir(parents=True, exist_ok=True)
-        log_kwargs["filename"] = str(data_dir() / "vrc_parameter_relay.log")
-    logging.basicConfig(**log_kwargs)
+    setup_logging(args.verbose)
 
     # one relay per data folder — autostart + a double-click must not give
     # two instances fighting over the same boards and OSC stream

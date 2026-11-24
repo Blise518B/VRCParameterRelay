@@ -555,7 +555,7 @@ class MainWindow(QMainWindow):
         elif t == "vrcfury_followed":
             p, c = event.get("params", 0), event.get("controls", 0)
             self.statusBar().showMessage(
-                f"VRCFury renumbered {p} parameter{'s' if p != 1 else ''} — "
+                f"VRCFury renamed {p} parameter{'s' if p != 1 else ''} — "
                 f"{c} control{'s' if c != 1 else ''} followed", 20000)
         elif t in ("avatar", "board"):
             self._rebuild_board()

@@ -135,7 +135,7 @@ class ControlDialog(QDialog):
 class ParamPickerDialog(QDialog):
     """⋯ → Change parameter…: point a card at another parameter of the
     avatar. For a card whose parameter is gone, the filter starts on its
-    name without the VRCFury tag, so the renumbered candidates are on top."""
+    name without the VRCFury tag, so the renamed candidates are on top."""
 
     def __init__(self, parent: QWidget, params: dict[str, dict], current: str,
                  missing: bool) -> None:

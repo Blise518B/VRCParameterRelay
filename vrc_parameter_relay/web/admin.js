@@ -501,10 +501,11 @@ function editControl(c) {
 
 // ⋯ → Change parameter…: point a card at another parameter of the avatar.
 // For a grey card the filter starts on its name without the VRCFury tag, so
-// the renumbered candidates are on top.
+// the renamed candidates are on top.
 function pickParam(c) {
   const missing = isMissing(c);
-  const base = c.param.replace(/^(?:VF\d+_)+/, "") || c.param;
+  // VRCFury's tag: VF12_ (up to 1.14xx) or VF_x7Kq2LmA_ (since 1.1490), as in core.py
+  const base = c.param.replace(/^(?:VF\d+_|VF_[0-9A-Za-z]{8}_)+/, "") || c.param;
   const names = Object.keys(S.params || {}).filter((n) => n !== c.param)
     .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
   $("modalTitle").textContent = "Change parameter";

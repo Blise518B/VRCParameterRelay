@@ -57,22 +57,26 @@ def _clamp_int(value: Any, default: int) -> int:
         return default
 
 
-# VRCFury puts a "VF<number>_" tag in front of the parameters it builds
-# (VF12_Hoodie). The number is handed out per build, so an avatar update can
-# turn VF12_Hoodie into VF37_Hoodie and every saved control on it would go
-# dead. The parameter list keeps showing the real names; controls follow the
-# new number in the background (follow_vrcfury_rename).
-_VRCFURY_TAG = re.compile(r"^(?:VF\d+_)+")
+# VRCFury puts a tag in front of the parameters it builds. Up to 1.14xx it
+# was "VF<number>_" (VF12_Hoodie), the number handed out per build. Since
+# 1.1490 (Nov 2026) it is "VF_<8 letters/digits>_" (VF_x7Kq2LmA_Hoodie): a
+# hash of the avatar's ID and the object's place in the hierarchy, or a
+# random one per build for its internal helpers (VF_<build>_VF_<obj>_X/Latched).
+# Either way an avatar update can rename a parameter and every saved control
+# on it would go dead. The parameter list keeps showing the real names;
+# controls follow the new name in the background (follow_vrcfury_rename).
+_VRCFURY_TAG = re.compile(r"^(?:VF\d+_|VF_[0-9A-Za-z]{8}_)+")
 
 
 def vrcfury_tag(name: str) -> str:
-    """VRCFury's VF<number>_ tag(s) at the start of a name ("" = none)."""
+    """VRCFury's VF<number>_ / VF_<hash>_ tag(s) at the start of a name
+    ("" = none)."""
     match = _VRCFURY_TAG.match(name)
     return match.group(0) if match and match.end() < len(name) else ""
 
 
 def strip_vrcfury(name: str) -> str:
-    """The parameter name without VRCFury's VF<number>_ tag(s)."""
+    """The parameter name without VRCFury's tag(s)."""
     return name[len(vrcfury_tag(name)):]
 
 
@@ -168,6 +172,9 @@ class AppCore:
         # VRChat's full parameter list arrived for the live avatar: until
         # then no card can be called missing (the list is still filling)
         self._live_synced = False
+        # tagged controls already logged as "can't follow" for this list:
+        # the fallback poll re-checks every 10 s and must not log them again
+        self._unfollowed_logged: set[str] = set()
         self._profile_disk_mtime = (store.profile_mtime(self.avatar_id)
                                     if self.avatar_id else 0.0)
         self._seed_params_from_profile()
@@ -348,6 +355,7 @@ class AppCore:
             if changed:
                 # keep the parameter list for offline editing
                 self.profile["params"] = {n: p["ptype"] for n, p in self.params.items()}
+                self._unfollowed_logged.clear()  # a new list: say it once more
             moved = self._follow_vrcfury_renames(previous) if reported else []
             retyped = self._sync_control_types()
             # the first full list for this avatar: cards may turn "missing"
@@ -367,9 +375,9 @@ class AppCore:
 
     def _follow_vrcfury_renames(self, previous: set[str]) -> list[tuple[str, str]]:
         """Controls whose VRCFury-tagged parameter is gone move to the name
-        it got in this build (VF12_Hoodie -> VF37_Hoodie). `previous` is the
-        parameter list before it. Returns (old, new) per control that moved.
-        Caller holds the lock."""
+        it got in this build (VF12_Hoodie -> VF37_Hoodie or
+        VF_x7Kq2LmA_Hoodie). `previous` is the parameter list before it.
+        Returns (old, new) per control that moved. Caller holds the lock."""
         live = list(self.params)
         moved: list[tuple[str, str]] = []
         for preset in self.profile["presets"]:
@@ -379,9 +387,10 @@ class AppCore:
                     continue
                 new = follow_vrcfury_rename(old, live, previous)
                 if not new:
-                    if vrcfury_tag(old):
+                    if vrcfury_tag(old) and old not in self._unfollowed_logged:
+                        self._unfollowed_logged.add(old)
                         log.info("control %s: parameter gone, no clear new VRCFury "
-                                 "number for it - left as is", old)
+                                 "name for it - left as is", old)
                     continue
                 control["param"] = new
                 if control.get("label") == old:  # the default label: the name

@@ -237,25 +237,40 @@ def _listing(folder: Path) -> list[dict[str, Any]]:
     return out
 
 
+def _read_end(path: Path, limit: int) -> tuple[int, list[str]]:
+    """(file size, the lines in its last `limit` bytes)."""
+    size = path.stat().st_size
+    with open(path, "rb") as fh:
+        if size > limit:
+            fh.seek(size - limit)
+        data = fh.read()
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    if size > limit and lines:
+        lines = lines[1:]  # the first line was cut in half
+    return size, lines
+
+
 def _log_tail(folder: Path) -> dict[str, Any]:
     path = folder / LOG_FILE
+    older = folder / (LOG_FILE + ".1")  # the capped log's previous part
     if not path.is_file():
         return {"file": None,
                 "note": "no log file — a run from source logs to the console"}
     try:
-        size = path.stat().st_size
-        with open(path, "rb") as fh:
-            if size > LOG_TAIL_BYTES:
-                fh.seek(size - LOG_TAIL_BYTES)
-            data = fh.read()
+        size, lines = _read_end(path, LOG_TAIL_BYTES)
+        earlier: list[str] = []
+        if size < LOG_TAIL_BYTES and older.is_file():
+            # just rolled over: the lead-up is at the end of the older part
+            _, earlier = _read_end(older, LOG_TAIL_BYTES - size)
     except OSError as exc:
         return {"file": str(path), "error": str(exc)}
-    lines = data.decode("utf-8", errors="replace").splitlines()
-    if size > LOG_TAIL_BYTES and lines:
-        lines = lines[1:]  # the first line was cut in half
-    return {"file": str(path), "size": size,
-            "showing": "the end" if size > LOG_TAIL_BYTES else "all of it",
-            "lines": lines}
+    out: dict[str, Any] = {
+        "file": str(path), "size": size,
+        "showing": "the end" if size > LOG_TAIL_BYTES or earlier else "all of it",
+        "lines": earlier + lines}
+    if earlier:
+        out["from_older_part"] = f"the first {len(earlier)} lines, from {older.name}"
+    return out
 
 
 def _secret_values(core) -> list[str]:
