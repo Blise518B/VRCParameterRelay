@@ -191,8 +191,14 @@ function catBox(cat) {
 
 // the avatar doesn't have this card's parameter (anymore): drawn grey
 const isMissing = (c) => ((S && S.missing) || []).includes(c.param);
+// VRCFury's tag: VF12_ (up to 1.14xx) or VF_x7Kq2LmA_ (since 1.1490), as in vrcfury_names.py
+const VRCFURY_TAG = /^(?:VF\d+_|VF_[0-9A-Za-z]{8}_)+(?=.)/;
+// as core.VRCFURY_GLOBAL_TIP
+const VRCFURY_GLOBAL_TIP = "For a name that never changes: in Unity, tick “Use a global " +
+  "parameter” on the VRCFury toggle or SPS socket.";
 const MISSING_TIP = (c) => `${c.param} isn't on this avatar anymore.\nDrop a parameter ` +
-  "from the list onto this card, or use ⋯ → Change parameter…, to point it at another one.";
+  "from the list onto this card, or use ⋯ → Change parameter…, to point it at another one." +
+  (VRCFURY_TAG.test(c.param) ? "\n\n" + VRCFURY_GLOBAL_TIP : "");
 
 function cardEl(c) {
   const el = document.createElement("div");
@@ -504,8 +510,7 @@ function editControl(c) {
 // the renamed candidates are on top.
 function pickParam(c) {
   const missing = isMissing(c);
-  // VRCFury's tag: VF12_ (up to 1.14xx) or VF_x7Kq2LmA_ (since 1.1490), as in core.py
-  const base = c.param.replace(/^(?:VF\d+_|VF_[0-9A-Za-z]{8}_)+/, "") || c.param;
+  const base = c.param.replace(VRCFURY_TAG, "");
   const names = Object.keys(S.params || {}).filter((n) => n !== c.param)
     .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
   $("modalTitle").textContent = "Change parameter";
@@ -514,6 +519,7 @@ function pickParam(c) {
     <div class="pick-now">${missing ? `<b>${esc(c.param)}</b> isn't on this avatar anymore.`
                                      : `Now: <b>${esc(c.param)}</b>`}</div>
     <div class="pick-hint">The card keeps its label, category and values.</div>
+    ${VRCFURY_TAG.test(c.param) ? `<div class="pick-hint">${esc(VRCFURY_GLOBAL_TIP)}</div>` : ""}
     <input type="search" id="mPick" class="filter pick-filter" placeholder="Filter parameters…">
     <select id="mPickList" class="pick-list" size="12"></select>`;
   const fill = () => {
@@ -834,6 +840,37 @@ document.addEventListener("dblclick", (e) => {
   if (!row) return;
   const first = cats()[0];
   if (first) send("add_control", { param: row.dataset.param, cat: first.id });
+});
+
+// The first time a VRCFury parameter is pressed (a click, a double-click and a
+// drag all start so): a quiet tip at the bottom on keeping its name, as the
+// desktop's TipToast. This browser remembers that it came up.
+const VRCFURY_NOTICE_TITLE = "VRCFury made up this name";   // as core.VRCFURY_NOTICE_*
+const VRCFURY_NOTICE_TEXT = "It can change when the avatar is uploaded again. To keep it " +
+  "the same, tick “Use a global parameter” on that VRCFury toggle or SPS socket in Unity. " +
+  "Cards follow the switch when the new name matches the old one or the card's label.";
+const TIP_SEEN_KEY = "vrcpr.vrcfuryTipSeen";
+function tipSeen() {
+  try { return localStorage.getItem(TIP_SEEN_KEY) === "1"; } catch (_) { return false; }
+}
+function showTip(title, text, ms = 20000) {
+  $("tipTitle").textContent = title;
+  $("tipBody").textContent = text;
+  $("tip").classList.add("show");
+  clearTimeout(showTip._t); showTip._t = setTimeout(hideTip, ms);
+}
+function hideTip() { clearTimeout(showTip._t); $("tip").classList.remove("show"); }
+$("tipOk").onclick = hideTip;
+$("tip").addEventListener("mouseenter", () => clearTimeout(showTip._t));   // reading it: stay
+$("tip").addEventListener("mouseleave", () => {
+  clearTimeout(showTip._t);
+  if ($("tip").classList.contains("show")) showTip._t = setTimeout(hideTip, 6000);
+});
+document.addEventListener("pointerdown", (e) => {
+  const row = e.target.closest && e.target.closest(".prow");
+  if (!row || !VRCFURY_TAG.test(row.dataset.param) || tipSeen()) return;
+  try { localStorage.setItem(TIP_SEEN_KEY, "1"); } catch (_) { /* private mode: shows again */ }
+  showTip(VRCFURY_NOTICE_TITLE, VRCFURY_NOTICE_TEXT);
 });
 
 // sliders stream while dragging, like the desktop

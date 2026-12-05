@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME, AUTHOR, GITHUB_URL, __version__, debug_export, resource_path, updater
 from .. import param_filters as pf
+from ..core import VRCFURY_NOTICE_TEXT, VRCFURY_NOTICE_TITLE, vrcfury_tag
 from ..fixed_link import FixedLink
 from ..webserver import compose_public_url, normalize_public_url
 from .dialogs import ControlDialog, ParamPickerDialog, ShareDialog, _fold_button
@@ -33,7 +34,7 @@ from .theme import (
 from .whats_new import WhatsNewDialog
 from .whats_new import should_show as whats_new_due
 from .whats_new import unseen as unseen_news
-from .widgets import CategoryBox, ControlCard, FlowLayout, ParamTree, drag_ghost
+from .widgets import CategoryBox, ControlCard, FlowLayout, ParamTree, TipToast, drag_ghost
 
 # settings whose change means: switch what carries the link
 LINK_KEYS = {"public_url", "share_method", "tunnel_provider", "ngrok_authtoken",
@@ -149,6 +150,8 @@ class MainWindow(QMainWindow):
         self._build_params_dock()
         self.share_dialog = ShareDialog(self)
         self.web.share_link = self.current_share_url   # admin panel Settings
+        # one-time tips at the bottom of the window (the first VRCFury parameter)
+        self.tip_toast = TipToast(self)
         self.statusBar().showMessage("Starting…")
         self._update_info: Optional[dict] = None  # newest release, once known
         self.update_label = QLabel()
@@ -589,6 +592,8 @@ class MainWindow(QMainWindow):
         self.tree.headerItem().setToolTip(3, "How often it changed since you pressed Find")
         self.tree.setColumnHidden(3, True)  # only while finding
         self.tree.itemDoubleClicked.connect(self._add_from_item)
+        # a press starts a click, a double-click and a drag alike
+        self.tree.itemPressed.connect(self._vrcfury_notice)
         lay.addWidget(self.tree)
 
         hint = QLabel("Double-click or drag the parameters into a group.")
@@ -1089,6 +1094,16 @@ class MainWindow(QMainWindow):
         self.tree.setColumnHidden(3, True)
         if was_finding:  # back to the full list in name order
             self._refresh_params(self.core.param_snapshot())
+
+    def _vrcfury_notice(self, item: QTreeWidgetItem, _column: int = 0) -> None:
+        """The first time someone touches a parameter VRCFury named (VF12_ /
+        VF_<hash>_): a quiet notice at the bottom on how to keep its name.
+        Once - the grey cards and Change parameter… carry the tip after that."""
+        name = item.data(0, Qt.UserRole) or ""
+        if not vrcfury_tag(name) or self.core.store.settings.get("vrcfury_tip_seen"):
+            return
+        self.core.store.set("vrcfury_tip_seen", True)
+        self.tip_toast.show_tip(VRCFURY_NOTICE_TITLE, VRCFURY_NOTICE_TEXT)
 
     def _add_from_item(self, item: QTreeWidgetItem) -> None:
         """Double-click: add instantly with defaults to the last-used category.

@@ -629,13 +629,30 @@ QListWidget::item:selected {{ background: {selected}; color: {text}; }}
 """
 
 
+def _tip_toast(accent: str, *, text: str, tint: str) -> str:
+    """The one-time notice at the bottom of the window (widgets.TipToast):
+    the 518 info banner - tint fill, accent edge and title."""
+    return f"""
+QFrame#TipToast {{ background: {tint}; border: 1px solid {accent}; border-radius: 10px; }}
+QFrame#TipToast QLabel {{ background: transparent; }}
+QLabel#TipTitle {{ color: {accent}; font-size: 13px; font-weight: 650; }}
+QLabel#TipBody {{ color: {text}; font-size: 12px; }}
+QPushButton#TipBtn {{
+    color: {accent}; border: 1px solid {accent}; font-weight: 600; padding: 5px 14px;
+}}
+QPushButton#TipBtn:hover {{ background: {accent}; color: #04120a; }}
+"""
+
+
 THEMES = {
     "broker": BROKER_QSS + _card_states(
         "#5f6f64", "#7f8f81", ACCENTS["broker"],
-        text="#c9d4cc", edge="#243029", well="#090d0a", selected="#14311f"),
+        text="#c9d4cc", edge="#243029", well="#090d0a", selected="#14311f")
+    + _tip_toast(ACCENTS["broker"], text="#c9d4cc", tint="#10291a"),
     "neon": NEON_QSS + _card_states(
         "#5f6f63", "#94a698", ACCENTS["neon"],
-        text="#e6efe8", edge=_NEON_EDGE, well="#0f120f", selected="#1b5a30"),
+        text="#e6efe8", edge=_NEON_EDGE, well="#0f120f", selected="#1b5a30")
+    + _tip_toast(ACCENTS["neon"], text="#e6efe8", tint="#143a22"),
 }
 
 

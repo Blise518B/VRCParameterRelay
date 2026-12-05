@@ -27,15 +27,17 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 import threading
-from typing import Any, Callable, Iterable, Optional
+from collections import Counter
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from .finder import ParamFinder
 from .store import (
     CATEGORY_COLORS, Store, new_control_id, normalize_profile, short_avatar_name,
 )
 # VRCFury's naming lives in vrcfury_names; re-exported here for the callers
-from .vrcfury_names import strip_vrcfury, vrcfury_tag  # noqa: F401
+from .vrcfury_names import is_hash_name, strip_vrcfury, vrcfury_tag  # noqa: F401
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +52,17 @@ KINDS_FOR_PTYPE = {
     "Float": ("slider",),
 }
 INT_MIN, INT_MAX = 0, 255  # VRChat's Int parameter range
+
+# shown wherever a card sits on a name VRCFury made up (VF12_ / VF_<hash>_)
+VRCFURY_GLOBAL_TIP = ("For a name that never changes: in Unity, tick “Use a global\n"
+                      "parameter” on the VRCFury toggle or SPS socket.")
+# the one-time notice the first time someone clicks a VRCFury parameter
+# (desktop: settings "vrcfury_tip_seen"; admin panel: the browser remembers)
+VRCFURY_NOTICE_TITLE = "VRCFury made up this name"
+VRCFURY_NOTICE_TEXT = (
+    "It can change when the avatar is uploaded again. To keep it the same, tick "
+    "“Use a global parameter” on that VRCFury toggle or SPS socket in Unity. Cards "
+    "follow the switch when the new name matches the old one or the card's label.")
 
 
 def _clamp_int(value: Any, default: int) -> int:
@@ -70,23 +83,42 @@ def _tag_groups(names: Iterable[str]) -> dict[str, set[str]]:
     return groups
 
 
+def rename_candidates(old: str, live: Iterable[str],
+                      before: Iterable[str] = ()) -> list[str]:
+    """The VRCFury-tagged names in `live` that `old` may have become: the
+    same name behind another tag. `before` is the list the relay saw last
+    time (the saved one). A VF_<hash>_ name stands for one object, so when
+    `old` is one too, a hash name already in `before` is another object of
+    the avatar, never what `old` became - a socket switched to a global
+    parameter doesn't land on the next VF_<hash>_Socket, now or on a later
+    poll. (Old VF<n>_ names still follow to one: the relay may meet the
+    VRCFury 1.1490 switch-over only after an update of its own.)"""
+    base = strip_vrcfury(old)
+    before = set(before) if is_hash_name(old) else set()
+    return [n for n in live
+            if vrcfury_tag(n) and strip_vrcfury(n) == base
+            and not (n in before and is_hash_name(n))]
+
+
 def follow_vrcfury_rename(old: str, live: Iterable[str],
-                          previous: Iterable[str] = ()) -> Optional[str]:
+                          previous: Iterable[str] = (),
+                          before: Iterable[str] = ()) -> Optional[str]:
     """The parameter a VRCFury-tagged name became after a rebuild, or None
     (= leave the control where it is).
 
-    Only tagged names move, and only to tagged names: VF12_Hoodie never
-    lands on a plain Hoodie. One candidate is taken as is. Several
+    Only tagged names move here, and only to tagged names: VF12_Hoodie never
+    lands on a plain Hoodie (follow_to_global does that, for a creator who
+    switched to a global parameter). One candidate is taken as is. Several
     (VF220_BrushToggle and VF39_BrushToggle) are told apart by their
     component: the new number whose names match what the old number carried
     in `previous` (the list before the rebuild) wins - only if it clearly
-    does. Copies that can't be told apart are never guessed."""
+    does. Copies that can't be told apart are never guessed. `before`: see
+    rename_candidates."""
     tag = vrcfury_tag(old)
     if not tag:
         return None
-    base = old[len(tag):]
     live = list(live)
-    candidates = [n for n in live if vrcfury_tag(n) and strip_vrcfury(n) == base]
+    candidates = rename_candidates(old, live, before)
     if len(candidates) == 1:
         return candidates[0]
     was = _tag_groups(previous).get(tag)
@@ -103,6 +135,52 @@ def follow_vrcfury_rename(old: str, live: Iterable[str],
     if best >= 0.5 and best - runner_up >= 0.25:
         return ranked[0][1]
     return None
+
+
+def _norm(name: str) -> str:
+    """A name as the switch to a global parameter compares it: case, spaces
+    and underscores don't count (a card called "Skirt off" ~ Skirt_Off)."""
+    return re.sub(r"[\s_]+", "", name).casefold()
+
+
+def _name_keys(name: str) -> set[str]:
+    """A name and its last menu part: Clothing/Top -> clothing/top, top."""
+    keys = {_norm(name), _norm(name.rsplit("/", 1)[-1])}
+    keys.discard("")
+    return keys
+
+
+def follow_to_global(old: str, live: Mapping[str, str], before: Mapping[str, str],
+                     ptype: Optional[str], labels: Iterable[str] = ()) -> Optional[str]:
+    """The name of its own a VRCFury parameter got when the creator ticked
+    "Use a global parameter" in Unity (a VRCFury toggle, an SPS socket since
+    VRCFury 1.1513, a Full Controller's Global Parameters), or None.
+
+    `old` is a VRCFury-tagged name that is gone, with no tagged name left
+    that could be it (rename_candidates). `live` and `before` map name ->
+    type now and in the list the relay saw last time; `ptype` is the old
+    type, `labels` what the cards on it are called. Taken: the one plain
+    name of the same type that is new in this upload and is the old name
+    (Clothing/Top), its last part (Top) or a card's label (Hips - a socket's
+    VF_<hash>_Socket says nothing about which one it is). Case, spaces and
+    underscores don't count. Without a list from before nothing is known to
+    be new, so nothing moves."""
+    if not vrcfury_tag(old) or not before or not ptype:
+        return None
+    if rename_candidates(old, live, before):
+        return None  # still a VRCFury name to go by: follow_vrcfury_rename's call
+    base = strip_vrcfury(old)
+    keys = _name_keys(base)
+    for label in labels:
+        if label and label != old:
+            keys |= _name_keys(strip_vrcfury(label))
+    candidates = [n for n, t in live.items()
+                  if t == ptype and n not in before and not vrcfury_tag(n)
+                  and _name_keys(n) & keys]
+    exact = [n for n in candidates if _norm(n) == _norm(base)]
+    if len(exact) == 1:
+        return exact[0]
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def int_switch_values(control: dict) -> tuple[int, int]:
@@ -319,6 +397,10 @@ class AppCore:
             before = {(n, p["ptype"]) for n, p in self.params.items()}
             # the list before this build: what VRCFury's numbers meant then
             previous = set(self.params) | set(self.profile.get("params") or {})
+            # the list VRChat reported last time (name -> type): what's new in
+            # this build. Not self.params - VRChat streams the new avatar's
+            # values in before its tree is read.
+            last_list = dict(self.profile.get("params") or {})
             reported = {name for name, _, _ in params}
             if reported:
                 # VRChat's list is the whole avatar. A re-uploaded avatar keeps
@@ -340,7 +422,7 @@ class AppCore:
                 # keep the parameter list for offline editing
                 self.profile["params"] = {n: p["ptype"] for n, p in self.params.items()}
                 self._unfollowed_logged.clear()  # a new list: say it once more
-            moved = self._follow_vrcfury_renames(previous) if reported else []
+            moved = self._follow_vrcfury_renames(previous, last_list) if reported else []
             retyped = self._sync_control_types()
             # the first full list for this avatar: cards may turn "missing"
             first_list = bool(reported) and not self._live_synced
@@ -357,30 +439,55 @@ class AppCore:
             self.emit({"t": "vrcfury_followed",
                        "params": len({old for old, _ in moved}), "controls": len(moved)})
 
-    def _follow_vrcfury_renames(self, previous: set[str]) -> list[tuple[str, str]]:
+    def _follow_vrcfury_renames(self, previous: set[str],
+                                before: dict[str, str]) -> list[tuple[str, str]]:
         """Controls whose VRCFury-tagged parameter is gone move to the name
         it got in this build (VF12_Hoodie -> VF37_Hoodie or
-        VF_x7Kq2LmA_Hoodie). `previous` is the parameter list before it.
+        VF_x7Kq2LmA_Hoodie), or to the global parameter the creator gave it
+        (VF_x7Kq2LmA_Hoodie -> Hoodie). `previous` is the parameter list
+        before it, `before` the one VRChat reported last time (name -> type).
         Returns (old, new) per control that moved. Caller holds the lock."""
         live = list(self.params)
-        moved: list[tuple[str, str]] = []
+        types = {n: p["ptype"] for n, p in self.params.items()}
+        gone: dict[str, list[dict]] = {}  # old name -> the controls on it
         for preset in self.profile["presets"]:
             for control in preset["controls"]:
-                old = control["param"]
-                if old in self.params:
-                    continue
-                new = follow_vrcfury_rename(old, live, previous)
-                if not new:
-                    if vrcfury_tag(old) and old not in self._unfollowed_logged:
-                        self._unfollowed_logged.add(old)
-                        log.info("control %s: parameter gone, no clear new VRCFury "
-                                 "name for it - left as is", old)
-                    continue
+                if control["param"] not in self.params:
+                    gone.setdefault(control["param"], []).append(control)
+        plan: dict[str, str] = {}
+        to_global: dict[str, str] = {}
+        for old, controls in gone.items():
+            new = follow_vrcfury_rename(old, live, previous, before)
+            if new:
+                plan[old] = new
+                continue
+            ptype = controls[0].get("ptype") or before.get(old)
+            new = follow_to_global(old, types, before, ptype,
+                                   [c.get("label") or "" for c in controls])
+            if new:
+                to_global[old] = new
+        # a global name that two gone parameters both match is neither's
+        claims = Counter(to_global.values())
+        plan.update({old: new for old, new in to_global.items() if claims[new] == 1})
+        moved: list[tuple[str, str]] = []
+        for old, controls in gone.items():
+            new = plan.get(old)
+            if not new:
+                if vrcfury_tag(old) and old not in self._unfollowed_logged:
+                    self._unfollowed_logged.add(old)
+                    log.info("control %s: parameter gone, no clear new VRCFury "
+                             "name for it - left as is", old)
+                continue
+            for control in controls:
                 control["param"] = new
                 if control.get("label") == old:  # the default label: the name
                     control["label"] = new
-                log.info("control %s: parameter renamed by VRCFury, now %s", old, new)
                 moved.append((old, new))
+            if old in to_global:
+                log.info("control %s: VRCFury parameter now has a name of its own "
+                         "(global parameter): %s", old, new)
+            else:
+                log.info("control %s: parameter renamed by VRCFury, now %s", old, new)
         return moved
 
     def missing_params(self) -> set[str]:

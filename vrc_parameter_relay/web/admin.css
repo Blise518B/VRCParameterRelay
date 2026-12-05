@@ -227,6 +227,28 @@ body[data-theme="broker"] #statusBar { background: #090d0a; }
 }
 .toast.show { opacity: 1; }
 
+/* a one-time tip at the bottom (the first VRCFury parameter clicked), as the
+   desktop's TipToast: the 518 info banner - tint fill, accent edge and title */
+.tip {
+  --tint: #143a22;
+  position: fixed; left: 50%; bottom: 34px; transform: translate(-50%, 8px);
+  width: min(520px, calc(100vw - 32px)); box-sizing: border-box;
+  display: flex; align-items: center; gap: 14px;
+  background: var(--tint); border: 1px solid var(--accent); border-radius: 10px;
+  padding: 12px 12px 12px 16px; z-index: 96;
+  opacity: 0; pointer-events: none; transition: opacity .22s, transform .22s;
+}
+body[data-theme="broker"] .tip { --tint: #10291a; }
+.tip.show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+.tip-text { flex: 1; }
+.tip-title { color: var(--accent); font-size: 13px; font-weight: 650; margin-bottom: 3px; }
+.tip-body { color: var(--text); font-size: 12px; line-height: 1.4; }
+.tip button {
+  background: transparent; color: var(--accent); border: 1px solid var(--accent);
+  border-radius: 8px; padding: 5px 14px; font: inherit; font-weight: 600; cursor: pointer;
+}
+.tip button:hover { background: var(--accent); color: #04120a; }
+
 @media (max-width: 820px) {
   #body { flex-direction: column; }
   .dock { flex: 1 1 auto; border-left: none; border-top: 4px solid var(--card-edge); }

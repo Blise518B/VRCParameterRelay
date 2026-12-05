@@ -81,8 +81,12 @@ unsigned exe — *More info → Run anyway*.
 - On Linux, use the AppImage from Releases
 - VRCFury makes no promise that the parameter names it generates stay the
   same between uploads. For anything you put on a board, tick *Use a global
-  parameter* on the VRCFury toggle (SPS sockets get that option after
-  VRCFury 1.1512) and give it a name of your own: that name never changes
+  parameter* on the VRCFury toggle (on SPS sockets too, since VRCFury
+  1.1513) and give it a name of your own: that name never changes. The cards
+  on it follow by themselves when the new name is the old one without
+  VRCFury's `VF_…_` code (`VF_x7Kq2LmA_Clothing/Top` → `Clothing/Top` or
+  `Top`) or what you called the card — handy for a socket, whose old name
+  says nothing but `Socket`
 - Something acting up? *⚙ Settings → Export debug log* saves a file to your
   Downloads folder (parameters, boards, settings — passwords and share links
   left out) that you can send along with a bug report

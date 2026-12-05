@@ -3,15 +3,17 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent, QMimeData, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer, Signal,
+)
 from PySide6.QtGui import QColor, QDrag, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu,
-    QPushButton, QSlider, QSpinBox, QToolButton, QTreeWidget, QVBoxLayout,
-    QWidget, QWidgetItem,
+    QApplication, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLayout,
+    QLineEdit, QMainWindow, QMenu, QPushButton, QSlider, QSpinBox, QToolButton,
+    QTreeWidget, QVBoxLayout, QWidget, QWidgetItem,
 )
 
-from ..core import int_switch_values
+from ..core import VRCFURY_GLOBAL_TIP, int_switch_values, vrcfury_tag
 from .theme import CATEGORY_COLOR_LABELS, CATEGORY_PALETTE
 
 SLIDER_STEPS = 1000
@@ -71,6 +73,100 @@ class ParamTree(QTreeWidget):
         drag.setHotSpot(QPoint(20, 20))
         drag.exec(Qt.CopyAction)
         clear_drag_ghost()
+
+
+class TipToast(QFrame):
+    """A quiet notice that fades in at the bottom of the window and goes
+    away by itself - a tip shown once, not a dialog to click away. It lives
+    inside the window, never as a window of its own, so a VR overlay that
+    captures the window shows it too. The mouse over it keeps it up."""
+
+    FADE_MS = 220
+    AFTER_HOVER_MS = 6000
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("TipToast")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 12, 12, 12)
+        lay.setSpacing(14)
+        text = QVBoxLayout()
+        text.setSpacing(3)
+        self.title = QLabel(objectName="TipTitle")
+        self.title.setWordWrap(True)
+        self.body = QLabel(objectName="TipBody")
+        self.body.setWordWrap(True)
+        text.addWidget(self.title)
+        text.addWidget(self.body)
+        lay.addLayout(text, 1)
+        self.ok_btn = QPushButton("Got it", objectName="TipBtn")
+        self.ok_btn.setCursor(Qt.PointingHandCursor)
+        self.ok_btn.clicked.connect(self.dismiss)
+        lay.addWidget(self.ok_btn, 0, Qt.AlignVCenter)
+        self._timer = QTimer(self, singleShot=True)
+        self._timer.timeout.connect(self.dismiss)
+        self._effect = QGraphicsOpacityEffect(self, opacity=0.0)
+        self.setGraphicsEffect(self._effect)
+        self._fade = QPropertyAnimation(self._effect, b"opacity", self)
+        self._fade.setDuration(self.FADE_MS)
+        self._fade.finished.connect(self._faded)
+        self._leaving = False
+        parent.installEventFilter(self)  # follow the window's size
+        self.hide()
+
+    def show_tip(self, title: str, text: str, ms: int = 20000) -> None:
+        self.title.setText(title)
+        self.body.setText(text)
+        self._leaving = False
+        self._place()
+        self.raise_()
+        self.show()
+        self._fade_to(1.0)
+        self._timer.start(ms)
+
+    def dismiss(self) -> None:
+        self._timer.stop()
+        if self.isVisible() and not self._leaving:
+            self._leaving = True
+            self._fade_to(0.0)
+
+    def _fade_to(self, opacity: float) -> None:
+        self._fade.stop()
+        self._fade.setStartValue(self._effect.opacity())
+        self._fade.setEndValue(opacity)
+        self._fade.start()
+
+    def _faded(self) -> None:
+        if self._leaving:
+            self.hide()
+            self._leaving = False
+
+    def _place(self) -> None:
+        """Bottom centre of the window, above its status bar."""
+        parent = self.parentWidget()
+        width = max(240, min(520, parent.width() - 32))
+        self.setFixedWidth(width)
+        height = self.layout().totalHeightForWidth(width)
+        bottom = 0
+        if isinstance(parent, QMainWindow) and parent.statusBar().isVisible():
+            bottom = parent.statusBar().height()
+        self.setFixedHeight(height)
+        self.move((parent.width() - width) // 2, parent.height() - bottom - height - 16)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is self.parentWidget() and event.type() == QEvent.Resize and self.isVisible():
+            self._place()
+        return False
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._timer.stop()  # reading it: stay
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        if self.isVisible() and not self._leaving:
+            self._timer.start(self.AFTER_HOVER_MS)
+        super().leaveEvent(event)
 
 
 class FlowLayout(QLayout):
@@ -244,6 +340,8 @@ class ControlCard(QFrame):
             tip = (f'{control["param"]} isn\'t on this avatar anymore.\n'
                    "Drop a parameter from the list onto this card, or use\n"
                    "⋯ → Change parameter…, to point it at another one.")
+            if vrcfury_tag(control["param"]):
+                tip += "\n\n" + VRCFURY_GLOBAL_TIP
             self.setToolTip(tip)
             self.label.setToolTip(tip)
             for kind in (QPushButton, QSlider, QSpinBox):

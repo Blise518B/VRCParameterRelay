@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from ..core import strip_vrcfury, vrcfury_tag
+from ..core import VRCFURY_GLOBAL_TIP, strip_vrcfury, vrcfury_tag
 from ..webserver import compose_public_url, lan_ip, normalize_public_url
 
 KIND_CHOICES = {
@@ -162,6 +162,12 @@ class ParamPickerDialog(QDialog):
         keep = QLabel("The card keeps its label, category and values.")
         keep.setStyleSheet("color:#8ba58f; font-size:12px;")
         lay.addWidget(keep)
+        if vrcfury_tag(current):  # a name VRCFury made up: say how to fix it for good
+            tip = QLabel(VRCFURY_GLOBAL_TIP.replace("\n", " "))
+            tip.setObjectName("VrcfTip")
+            tip.setWordWrap(True)
+            tip.setStyleSheet("color:#8ba58f; font-size:12px;")
+            lay.addWidget(tip)
         row = QHBoxLayout()
         self.filter = QLineEdit(placeholderText="Filter parameters…")
         self.filter.setClearButtonEnabled(True)

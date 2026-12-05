@@ -79,6 +79,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # the version whose What's new panel was shown ("" = an install from
     # before the panel existed, so the next start shows it)
     "last_seen_version": "",
+    # the notice "VRCFury made up this name … Use a global parameter" came up
+    # once (the first VRCFury parameter clicked in the parameter panel)
+    "vrcfury_tip_seen": False,
     "window_size": None,        # [w, h] of the main window, restored on start
     "window_maximized": False,
     "theme": "neon",            # UI theme: "neon" (default) or "broker" (Midnight)

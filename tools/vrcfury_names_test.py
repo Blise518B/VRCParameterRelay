@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 os.environ["VRC_PARAMETER_RELAY_DATA_DIR"] = tempfile.mkdtemp(prefix="vrcpr-vrcfury-")
 
 from vrc_parameter_relay.core import (  # noqa: E402
-    AppCore, follow_vrcfury_rename, strip_vrcfury, vrcfury_tag,
+    AppCore, follow_to_global, follow_vrcfury_rename, is_hash_name, strip_vrcfury, vrcfury_tag,
 )
 from vrc_parameter_relay.store import Store  # noqa: E402
 
@@ -287,7 +287,144 @@ def main() -> None:
           and c[arms["id"]]["param"] == "VF_Dress1Hh_Dress/Arms_Off")
     check("unchanged hashes stay", c[top["id"]]["param"] == "VF_Top0Hash_Clothing/Top")
 
+    global_switch(lines)
     print("\nall VRCFury follow checks passed")
+
+
+def global_switch(lines: LogLines) -> None:
+    """The creator ticks "Use a global parameter" in VRCFury (toggles, SPS
+    sockets since 1.1513, Full Controller globals): a plain name of their own
+    replaces VF_<hash>_... Cards follow when the new name is the old one, its
+    last part, or the card's label - and only to a name new in this upload."""
+    # -- the name rules ---------------------------------------------------------
+    check("hash names told from the old numbers",
+          is_hash_name("VF_x7Kq2LmA_Hoodie")
+          and is_hash_name("VF_eRt5Yu1P_VF_x7Kq2LmA_Dress/Active/Latched")
+          and not any(is_hash_name(n) for n in ("VF12_Hoodie", "VF3_VF_x7Kq2LmA_Hat",
+                                                 "Hoodie", "VF_1.1508.0")))
+    socks = ["VF_Sk1aaaaa_Socket", "VF_Sk2aaaaa_Socket"]
+    check("a hash name that sat next to the gone one isn't what it became",
+          follow_vrcfury_rename("VF_Sk1aaaaa_Socket", ["VF_Sk2aaaaa_Socket"], socks, socks)
+          is None)
+    check("...without the list from before it still follows (as up to now)",
+          follow_vrcfury_rename("VF_Sk1aaaaa_Socket", ["VF_Sk2aaaaa_Socket"])
+          == "VF_Sk2aaaaa_Socket")
+    check("...nor once the gone one has dropped out of the list (a later poll)",
+          follow_vrcfury_rename("VF_Sk1aaaaa_Socket", ["VF_Sk2aaaaa_Socket"], socks,
+                                ["VF_Sk2aaaaa_Socket"]) is None)
+    check("hash -> new hash still follows",
+          follow_vrcfury_rename("VF_x7Kq2LmA_Hoodie", ["VF_Zz9Yy8Xx_Hoodie"], (),
+                                ["VF_x7Kq2LmA_Hoodie"]) == "VF_Zz9Yy8Xx_Hoodie")
+    check("old VF<n>_ numbers are handed out afresh, so they still follow",
+          follow_vrcfury_rename("VF12_Hoodie", ["VF37_Hoodie"], (),
+                                ["VF12_Hoodie", "VF37_Hoodie"]) == "VF37_Hoodie")
+    check("number -> hash met late (the relay updated after the avatar) still follows",
+          follow_vrcfury_rename("VF12_Hoodie", ["VF_x7Kq2LmA_Hoodie"], (),
+                                ["VF_x7Kq2LmA_Hoodie"]) == "VF_x7Kq2LmA_Hoodie")
+
+    old = "VF_x7Kq2LmA_Clothing/Top"
+    was = {old: "Bool", "Tail": "Bool"}
+    check("to global: the same name",
+          follow_to_global(old, {"Clothing/Top": "Bool", "Tail": "Bool"}, was, "Bool")
+          == "Clothing/Top")
+    check("to global: its last menu part",
+          follow_to_global(old, {"Top": "Bool"}, was, "Bool") == "Top")
+    check("to global: the whole name beats the last part",
+          follow_to_global(old, {"Top": "Bool", "Clothing/Top": "Bool"}, was, "Bool")
+          == "Clothing/Top")
+    check("to global: case, spaces and underscores don't count",
+          follow_to_global("VF_Dress0Hh_Dress/Skirt_Off", {"skirt off": "Bool"},
+                           {"VF_Dress0Hh_Dress/Skirt_Off": "Bool"}, "Bool") == "skirt off")
+    check("to global: never to another type",
+          follow_to_global(old, {"Top": "Int"}, was, "Bool") is None)
+    check("to global: never to a name that was there before",
+          follow_to_global(old, {"Top": "Bool"}, {**was, "Top": "Bool"}, "Bool") is None)
+    check("to global: nothing without the list from before",
+          follow_to_global(old, {"Top": "Bool"}, {}, "Bool") is None)
+    check("to global: not while a VRCFury name could still be it",
+          follow_to_global(old, {"Top": "Bool", "VF_Zz9Yy8Xx_Clothing/Top": "Bool"},
+                           was, "Bool") is None)
+    check("to global: two that fit are a guess, not taken",
+          follow_to_global("VF_Cape0Hsh_Cape/On", {"Hat/On": "Bool", "Shirt/On": "Bool"},
+                           {"VF_Cape0Hsh_Cape/On": "Bool"}, "Bool") is None)
+    check("to global: a socket goes by its card's label",
+          follow_to_global("VF_Sk1aaaaa_Socket",
+                           {"SPS/Hips": "Bool", "SPS/Feet": "Bool", "VF_Sk2aaaaa_Socket": "Bool"},
+                           dict.fromkeys(socks, "Bool"), "Bool", ["Hips"]) == "SPS/Hips")
+    check("to global: a default label (the old name) says nothing",
+          follow_to_global("VF_Sk1aaaaa_Socket", {"SPS/Hips": "Bool"},
+                           dict.fromkeys(socks, "Bool"), "Bool",
+                           ["VF_Sk1aaaaa_Socket"]) is None)
+    check("to global: plain names never move",
+          follow_to_global("Hoodie", {"Clothing/Hoodie": "Bool"}, {"Hoodie": "Bool"},
+                           "Bool") is None)
+
+    # -- cards on an avatar whose creator switched to global parameters -----------
+    avatar = "avtr_deadbeef-0000-4000-8000-c0ffee000004"
+    events: list[dict] = []
+    core = AppCore(Store(), StubLink())
+    core.add_listener(events.append)
+    core._on_avatar_change(avatar)
+    sync(core, [("VF_1.1533.0", "Bool", False),
+                ("VF_Top0Hash_Clothing/Top", "Bool", False),
+                ("VF_Sock1Hsh_Socket", "Bool", False), ("VF_Sock2Hsh_Socket", "Bool", False),
+                ("VF_Sock3Hsh_Socket", "Bool", False), ("VF_Sock4Hsh_Socket", "Bool", False),
+                ("VF_Fc00Hash_Wag", "Float", 0.0),
+                ("VF_Cape0Hsh_Cape/On", "Bool", False), ("VF_Hat00Hsh_Hat/On", "Bool", False),
+                ("Tail", "Bool", False)], avatar)
+    top = core.add_control("VF_Top0Hash_Clothing/Top", "toggle")
+    hips = core.add_control("VF_Sock1Hsh_Socket", "toggle", label="Hips")
+    feet = core.add_control("VF_Sock2Hsh_Socket", "toggle", label="Feet")
+    s3 = core.add_control("VF_Sock3Hsh_Socket", "toggle", label="Mouth")
+    s4 = core.add_control("VF_Sock4Hsh_Socket", "toggle")       # default label
+    wag = core.add_control("VF_Fc00Hash_Wag", "slider", label="Tail wag")
+    cape = core.add_control("VF_Cape0Hsh_Cape/On", "toggle")
+    hat = core.add_control("VF_Hat00Hsh_Hat/On", "toggle")
+    tail = core.add_control("Tail", "toggle")
+
+    new_list = [("VF_1.1533.0", "Bool", False),
+                ("Clothing/Top", "Bool", False),                 # toggle, same name
+                ("SPS/Hips", "Bool", True), ("SPS/Feet", "Bool", False),  # sockets
+                ("VF_Sock3Hsh_Socket", "Bool", False),           # socket left as it was
+                ("SPS/Hand", "Bool", False),                     # socket 4, card says nothing
+                ("Wag", "Float", 0.0),                           # Full Controller global
+                ("On", "Bool", False),                           # cape AND hat could be it
+                ("Tail", "Bool", False)]
+    # VRChat streams the new avatar's values before the relay reads its tree
+    core._on_osc_param("SPS/Hips", "Bool", True)
+    core._on_osc_param("Clothing/Top", "Bool", False)
+    events.clear()
+    sync(core, new_list, avatar)
+    c = controls(core)
+    check("toggle followed to its global name, default label too",
+          c[top["id"]]["param"] == c[top["id"]]["label"] == "Clothing/Top")
+    check("sockets followed by their card's label, labels kept",
+          c[hips["id"]]["param"] == "SPS/Hips" and c[hips["id"]]["label"] == "Hips"
+          and c[feet["id"]]["param"] == "SPS/Feet")
+    check("a socket left as it was stays", c[s3["id"]]["param"] == "VF_Sock3Hsh_Socket")
+    check("a socket card with nothing to go by stays grey - not on the next socket",
+          c[s4["id"]]["param"] == "VF_Sock4Hsh_Socket")
+    check("Full Controller global followed (Float)", c[wag["id"]]["param"] == "Wag"
+          and c[wag["id"]]["kind"] == "slider")
+    check("two cards that both fit one global name: neither moves",
+          c[cape["id"]]["param"] == "VF_Cape0Hsh_Cape/On"
+          and c[hat["id"]]["param"] == "VF_Hat00Hsh_Hat/On")
+    check("plain card untouched", c[tail["id"]]["param"] == "Tail")
+    check("grey: what couldn't follow",
+          core.missing_params() == {"VF_Sock4Hsh_Socket", "VF_Cape0Hsh_Cape/On",
+                                    "VF_Hat00Hsh_Hat/On"}, str(core.missing_params()))
+    followed = [e for e in events if e["t"] == "vrcfury_followed"]
+    check("the window hears it", len(followed) == 1 and followed[0]["controls"] == 4,
+          str(followed))
+    check("logged as a global name", lines.count("global parameter", "SPS/Hips") == 1)
+    check("values reach the board under the global name",
+          core.board_values().get("SPS/Hips") is True)
+
+    for _ in range(3):  # the 10 s poll: nothing is new any more
+        sync(core, new_list, avatar)
+    check("the poll moves nothing more",
+          controls(core)[s4["id"]]["param"] == "VF_Sock4Hsh_Socket"
+          and controls(core)[cape["id"]]["param"] == "VF_Cape0Hsh_Cape/On")
 
 
 if __name__ == "__main__":
