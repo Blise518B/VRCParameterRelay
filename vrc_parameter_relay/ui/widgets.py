@@ -169,6 +169,217 @@ class TipToast(QFrame):
         super().leaveEvent(event)
 
 
+def block_question(guest: dict, restart: str = "restart the app") -> tuple[str, str, str]:
+    """(title, what happens, who else is affected) for Block's confirmation.
+    `guest` is an entry of the guests event's list (GuestServer._guest_list).
+    The admin panel words it the same way (admin.js blockQuestion)."""
+    name = guest.get("name") or "this guest"
+    address, browser = bool(guest.get("address")), bool(guest.get("browser"))
+    if address and browser:
+        where = " from this browser or this internet address"
+        escape = "With another browser on another network they could join again."
+    elif browser:
+        where = " from this browser"
+        escape = "In another browser or on another device they could join again."
+    elif address:
+        where = " from this internet address"
+        escape = "From another internet address they could join again."
+    else:   # a fixed-link page from before Block existed: nothing to hold on to
+        where = ""
+        escape = "Their page is an older version, so a reload lets them back in."
+    text = (f"They're disconnected and can't rejoin{where} until you unblock "
+            f"them or {restart}. {escape}")
+    others = guest.get("same_address") or []
+    also = (f"Also on that internet address: {', '.join(others)}. They stay "
+            "connected, but couldn't rejoin either." if others else "")
+    return f"Block {name}?", text, also
+
+
+class GuestPanel(QFrame):
+    """Who's connected, dropping down from the guests chip: per guest
+    ✕ Disconnect and ⊘ Block, and the blocked list with Unblock. Block asks
+    first, right here. Lives inside the window like TipToast — never a
+    window of its own — so a VR overlay that captures the window shows it.
+    A click anywhere else or Esc closes it."""
+
+    kick = Signal(int)
+    block = Signal(int)
+    unblock = Signal(int)
+    WIDTH = 400
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("GuestPanel")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self._body: Optional[QWidget] = None   # rebuilt whole on every change
+        self._lay = QVBoxLayout()
+        self._guests: list = []
+        self._blocked: list = []
+        self._asking: Optional[dict] = None   # the guest Block is asking about
+        self._anchor: Optional[QWidget] = None
+        self.hide()
+
+    # -- public -----------------------------------------------------------------
+
+    def toggle(self, anchor: QWidget) -> None:
+        if self.isVisible():
+            self.close_panel()
+            return
+        self._anchor = anchor
+        self._asking = None
+        self._rebuild()
+        self.raise_()
+        self.show()
+        QApplication.instance().installEventFilter(self)
+
+    def close_panel(self) -> None:
+        QApplication.instance().removeEventFilter(self)
+        self._asking = None
+        self.hide()
+
+    def set_guests(self, guests: list, blocked: list) -> None:
+        self._guests, self._blocked = list(guests), list(blocked)
+        if self._asking is not None and not any(
+                g.get("id") == self._asking.get("id") for g in self._guests):
+            self._asking = None   # they left while Block was asking
+        if self.isVisible():
+            self._rebuild()
+
+    # -- drawing ----------------------------------------------------------------
+
+    def _rebuild(self) -> None:
+        """A fresh body, shown before measuring: widgets added to a panel
+        that is already on screen would only show on the next pass, and be
+        left out of its height."""
+        if self._body is not None:
+            self._body.hide()
+            self._body.deleteLater()   # its button may be mid-click
+        self._body = QWidget(self)
+        self._lay = QVBoxLayout(self._body)
+        self._lay.setContentsMargins(12, 10, 12, 12)
+        self._lay.setSpacing(6)
+        if self._asking is not None:
+            self._build_question(self._asking)
+        else:
+            self._build_list()
+        self.layout().addWidget(self._body)
+        self._body.show()
+        self._place()
+
+    def _build_list(self) -> None:
+        self._lay.addWidget(QLabel("CONNECTED", objectName="GuestHead"))
+        if not self._guests:
+            self._lay.addWidget(QLabel("No guests connected", objectName="GuestNote"))
+        for guest in self._guests:
+            name = QLabel(guest.get("name", ""), objectName="GuestName")
+            name.setToolTip("On the fixed link" if guest.get("via") == "fixed"
+                            else "On the web link")
+            kick = QPushButton("✕ Disconnect", objectName="GuestBtn")
+            kick.setToolTip("Send them away now. A reload of their page brings them back.")
+            kick.setCursor(Qt.PointingHandCursor)
+            kick.clicked.connect(lambda _=False, gid=guest["id"]: self.kick.emit(gid))
+            block = QPushButton("⊘ Block", objectName="GuestBlock")
+            block.setToolTip("Send them away and keep them out for now (asks first).")
+            block.setCursor(Qt.PointingHandCursor)
+            block.clicked.connect(lambda _=False, g=guest: self._ask(g))
+            self._lay.addLayout(_row(name, kick, block))
+        if self._blocked:
+            self._lay.addSpacing(4)
+            self._lay.addWidget(QLabel("BLOCKED · UNTIL THE APP RESTARTS",
+                                       objectName="GuestHead"))
+            for entry in self._blocked:
+                name = QLabel(entry.get("name", ""), objectName="GuestBlockedName")
+                lift = QPushButton("Unblock", objectName="GuestBtn")
+                lift.setToolTip("Let them join again")
+                lift.setCursor(Qt.PointingHandCursor)
+                lift.clicked.connect(lambda _=False, bid=entry["id"]: self.unblock.emit(bid))
+                self._lay.addLayout(_row(name, lift))
+
+    def _build_question(self, guest: dict) -> None:
+        title, text, also = block_question(guest)
+        ask = QLabel(title, objectName="GuestAsk")
+        ask.setWordWrap(True)
+        self._lay.addWidget(ask)
+        for line in (text, also):
+            if line:
+                label = QLabel(line, objectName="GuestNote")
+                label.setWordWrap(True)
+                self._lay.addWidget(label)
+        cancel = QPushButton("Cancel", objectName="GuestBtn")
+        cancel.setCursor(Qt.PointingHandCursor)
+        cancel.clicked.connect(self._cancel)
+        confirm = QPushButton("⊘ Block", objectName="GuestBlock")
+        confirm.setCursor(Qt.PointingHandCursor)
+        confirm.clicked.connect(lambda: self._confirm(guest))
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addStretch(1)
+        buttons.addWidget(cancel)
+        buttons.addWidget(confirm)
+        self._lay.addSpacing(4)
+        self._lay.addLayout(buttons)
+
+    def _ask(self, guest: dict) -> None:
+        self._asking = guest
+        self._rebuild()
+
+    def _cancel(self) -> None:
+        self._asking = None
+        self._rebuild()
+
+    def _confirm(self, guest: dict) -> None:
+        self._asking = None
+        self.block.emit(int(guest["id"]))
+        self._rebuild()
+
+    def _place(self) -> None:
+        """Under the chip, kept inside the window."""
+        parent = self.parentWidget()
+        width = min(self.WIDTH, parent.width() - 16)
+        self.setFixedWidth(width)
+        # the list has nothing that wraps: no height-for-width there (Qt
+        # would answer -1 plus the frame)
+        lay = self.layout()
+        self.setFixedHeight(lay.totalHeightForWidth(width) if lay.hasHeightForWidth()
+                            else lay.totalSizeHint().height())
+        if self._anchor is not None:
+            spot = self._anchor.mapTo(parent, QPoint(0, self._anchor.height() + 6))
+        else:
+            spot = QPoint(8, 8)
+        self.move(max(8, min(spot.x(), parent.width() - width - 8)), spot.y())
+
+    # -- closing on a click elsewhere / Esc -----------------------------------------
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if not self.isVisible():
+            return False
+        kind = event.type()
+        if kind == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+            self.close_panel()
+            return True
+        if kind == QEvent.MouseButtonPress:
+            spot = event.globalPosition().toPoint()
+            inside = self.rect().contains(self.mapFromGlobal(spot))
+            on_chip = self._anchor is not None and self._anchor.rect().contains(
+                self._anchor.mapFromGlobal(spot))
+            if not inside and not on_chip:   # the chip's own click toggles it
+                self.close_panel()
+        elif kind == QEvent.Resize and obj is self.parentWidget():
+            self._place()
+        return False
+
+
+def _row(label: QLabel, *buttons: QPushButton) -> QHBoxLayout:
+    row = QHBoxLayout()
+    row.setSpacing(6)
+    row.addWidget(label, 1)
+    for button in buttons:
+        row.addWidget(button)
+    return row
+
+
 class FlowLayout(QLayout):
     """Left-to-right wrap layout (from the Qt flow layout example)."""
 

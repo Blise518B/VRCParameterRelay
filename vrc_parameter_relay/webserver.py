@@ -64,9 +64,15 @@ MAX_WS_MSG = 16 * 1024   # the biggest real guest message is a few hundred bytes
 # reverse proxy in front can stay GET-only with no route beyond "/" — a
 # cross-site page cannot set a custom header without a CORS preflight, so it
 # cannot make a browser submit it either.
+BLOCKED_TEXT = "The host blocked you from this session."
 PASSWORD_HEADER = "X-Share-Password"
 COOKIE = "vrcpr_share"
 COOKIE_MAX_AGE = 30 * 24 * 3600   # a month; rotating the token ends it early
+
+# The guest page keeps a random id per browser (and per relay) and sends it
+# when it joins. The host's Block holds on to it — on the fixed link the
+# relay never learns a guest's internet address, so it is all there is.
+_BROWSER_ID = re.compile(r"[0-9a-f]{32}")
 
 
 def web_root() -> Path:
@@ -270,6 +276,13 @@ class GuestServer:
         self._names: dict[web.WebSocketResponse, str] = {}
         self._ids: dict[web.WebSocketResponse, int] = {}
         self._guest_seq = 0  # per-session counter behind "Anonymous #N"
+        # what a block can hold on to, per guest: "ip", "browser", "peer"
+        self._who: dict = {}
+        # the host's own blocks ({"id", "name", "ip", "browser", "peer"}) —
+        # for the moment only: kept in memory, gone when the relay restarts
+        self._host_blocks: list = []
+        self._block_seq = 0
+        self._drops: set = set()   # sending-away tasks, held until done
         self._fails: dict = {}    # client ip -> [monotonic times of bad tokens]
         self._blocks: dict = {}   # client ip -> blocked until (monotonic)
         # monotonic times of the latest wrong passwords, anyone's
@@ -498,6 +511,8 @@ class GuestServer:
         supplied = request.headers.get(PASSWORD_HEADER)
         if supplied is not None:
             return self._password_login(request, supplied)
+        if self._host_block_for(ip=self._client_ip(request)):
+            return self._denied_page(403, BLOCKED_TEXT)
         status = self._gate(request)
         if status == 401:
             page = web.FileResponse(web_root() / "login.html", status=401)
@@ -525,6 +540,8 @@ class GuestServer:
         ip = self._client_ip(request)
         if self._blocked(ip):
             return web.Response(status=429, text="too many attempts")
+        if self._host_block_for(ip=ip):
+            return web.Response(status=403, text="blocked")
         wait = self._password_wait()
         if wait:
             # Refused BEFORE checking, right password or not: answering
@@ -542,11 +559,12 @@ class GuestServer:
         return response
 
     @staticmethod
-    def _denied_page(status: int) -> web.Response:
-        message = ("Too many wrong links from your address. Try again in "
-                   "a few minutes." if status == 429 else
-                   "This share link is invalid or was revoked. Ask the host "
-                   "for the current one (Share button in the app).")
+    def _denied_page(status: int, message: str = "") -> web.Response:
+        message = message or (
+            "Too many wrong links from your address. Try again in "
+            "a few minutes." if status == 429 else
+            "This share link is invalid or was revoked. Ask the host "
+            "for the current one (Share button in the app).")
         return web.Response(
             status=status, content_type="text/html", text=(
                 "<body style='background:#0a0c0a;color:#c9d4cc;"
@@ -638,8 +656,8 @@ class GuestServer:
             "sharing": core.sharing_enabled,
             "yolo": core.yolo_enabled,
             "guests": len(self._sockets),
-            "guest_names": [n or f"Anonymous #{self._ids.get(w, 0)}"
-                            for w, n in self._names.items()],
+            "guest_list": self._guest_list(),
+            "blocked": self._blocked_list(),
             "colors": list(CATEGORY_COLORS),
             "style": self._style(),
             "settings": self._admin_settings(),
@@ -818,6 +836,14 @@ class GuestServer:
                 refetch()
         elif op == "reset_guest_link":
             core.regenerate_token()
+        elif op == "kick_guest":
+            if not self._kick(int(arg("id") or 0)):
+                return "That guest already left."
+        elif op == "block_guest":
+            if not self._block(int(arg("id") or 0)):
+                return "That guest already left."
+        elif op == "unblock_guest":
+            self._unblock(None if arg("id") is None else int(arg("id")))
         elif op == "new_password":
             core.regenerate_share_password()
             core.emit({"t": "settings_changed", "keys": ["share_password"]})
@@ -844,13 +870,18 @@ class GuestServer:
                 return ws
             return await self._admin_ws(ws)
 
+        who = {"ip": self._client_ip(request),
+               "browser": _browser_id(request.query.get("b"))}
+        if self._host_block_for(**who):
+            await self._drop(ws, "blocked")
+            return ws
         # token in the URL (one-click link) OR the cookie a signed-in browser
         # sends by itself; a wrong token counts toward the per-address block
         if self._gate(request) or len(self._sockets) >= MAX_GUESTS:
             await ws.send_json({"t": "denied"})
             await ws.close()
             return ws
-        await self._serve_guest(ws, request.query.get("n", ""))
+        await self._serve_guest(ws, request.query.get("n", ""), who)
         return ws
 
     async def serve_fixed_guest(self, sock, join: dict, peer: str) -> None:
@@ -858,8 +889,11 @@ class GuestServer:
         `join` carries the token and name a websocket guest has in its URL.
         `sock` talks like a websocket, so the session is the same code."""
         who = f"iroh:{peer[:16]}"
+        guest = {"peer": peer, "browser": _browser_id(join.get("b"))}
         why = ""
-        if self._blocked(who):
+        if self._host_block_for(**guest):
+            why = "blocked"
+        elif self._blocked(who):
             why = "link"
         elif not _tokens_match(str(join.get("k") or ""), self.core.guest_token()):
             self._note_auth_fail(who, "fixed link")
@@ -875,17 +909,18 @@ class GuestServer:
             return
         self._fails.pop(who, None)
         log.info("guest joined over the fixed link (%s)", peer[:8])
-        await self._serve_guest(sock, str(join.get("n") or ""))
+        await self._serve_guest(sock, str(join.get("n") or ""), guest)
 
-    async def _serve_guest(self, ws, name: str) -> None:
+    async def _serve_guest(self, ws, name: str, who: Optional[dict] = None) -> None:
         """One guest's session, once let in — a websocket, or a fixed-link
-        stream that behaves like one."""
+        stream that behaves like one. `who` is what a block can hold on to."""
         # Guests stay connected even while paused — they just see a "paused"
         # overlay and their inputs are ignored server-side until resume.
         self._sockets.add(ws)
         self._guest_seq += 1
         self._ids[ws] = self._guest_seq
         self._names[ws] = _clean_name(name)
+        self._who[ws] = dict(who or {})
         self._notify_guests()
         payload = self._hello_payload()
         if (self.core.store.settings.get("require_guest_names")
@@ -911,6 +946,8 @@ class GuestServer:
                     continue
                 if not isinstance(data, dict):
                     continue
+                if ws not in self._sockets:
+                    continue  # sent away by the host; its close is on the way
                 if data.get("t") == "name":  # guest set/changed their display name
                     self._names[ws] = _clean_name(data.get("name", ""))
                     self._notify_guests()
@@ -928,14 +965,151 @@ class GuestServer:
             self._sockets.discard(ws)
             self._names.pop(ws, None)
             self._ids.pop(ws, None)
+            self._who.pop(ws, None)
             self._notify_guests()
 
     def _notify_guests(self) -> None:
-        # one entry per guest, in connect order; unnamed guests get a stable tag
-        names = [name or f"Anonymous #{self._ids.get(ws, 0)}"
-                 for ws, name in self._names.items()]
-        self.on_guests(len(self._sockets))
-        self.core.emit({"t": "guests", "count": len(self._sockets), "names": names})
+        guests = self._guest_list()
+        self.on_guests(len(guests))
+        self.core.emit({"t": "guests", "count": len(guests),
+                        "names": [g["name"] for g in guests],
+                        "list": guests, "blocked": self._blocked_list()})
+
+    def _label(self, ws) -> str:
+        """A guest's name; unnamed guests get a stable tag."""
+        return self._names.get(ws) or f"Anonymous #{self._ids.get(ws, 0)}"
+
+    def _guest_list(self) -> list:
+        """One entry per guest, in connect order, with what a Block would hold
+        on to: "address" (their internet address), "browser" (the id their
+        page keeps), and who else is on that same address."""
+        guests = [ws for ws in self._names if ws in self._sockets]
+        ips = {ws: self._blockable_ip(self._who.get(ws, {}).get("ip", ""))
+               for ws in guests}
+        return [{
+            "id": self._ids.get(ws, 0),
+            "name": self._label(ws),
+            "via": "fixed" if self._who.get(ws, {}).get("peer") else "web",
+            "address": bool(ips[ws]),
+            "browser": bool(self._who.get(ws, {}).get("browser")),
+            "same_address": [self._label(other) for other in guests
+                             if other is not ws and ips[ws] and ips[other] == ips[ws]],
+        } for ws in guests]
+
+    def _blocked_list(self) -> list:
+        return [{"id": b["id"], "name": b["name"]} for b in self._host_blocks]
+
+    # -- the host sends a guest away --------------------------------------------
+    # Disconnect: the page says so and doesn't reconnect by itself; a reload
+    # brings them back. Block: the same, and they stay out — by internet
+    # address where the relay sees one (tunnel, own address, LAN), and by
+    # browser everywhere (the fixed link shows no address). For the moment
+    # only: blocks live in memory and end with Unblock or a relay restart.
+    # The public methods are safe from any thread; the work runs on the loop.
+
+    def kick_guest(self, guest_id: int) -> None:
+        self._on_loop(self._kick, int(guest_id))
+
+    def block_guest(self, guest_id: int) -> None:
+        self._on_loop(self._block, int(guest_id))
+
+    def unblock(self, block_id: Optional[int] = None) -> None:
+        """Lift one block, or every block (None)."""
+        self._on_loop(self._unblock, None if block_id is None else int(block_id))
+
+    def _on_loop(self, fn, *args) -> None:
+        if self.loop:
+            self.loop.call_soon_threadsafe(fn, *args)
+
+    def _guest_by_id(self, guest_id: int):
+        for ws in self._sockets:
+            if self._ids.get(ws) == guest_id:
+                return ws
+        return None
+
+    def _blockable_ip(self, ip: str) -> str:
+        """The address a block may hold on to, or "". Never this machine's
+        own address or the proxy's: with no forwarded address behind it,
+        that is where EVERY guest seems to come from."""
+        if not ip or ip in self._trusted_proxies():
+            return ""
+        try:
+            if ipaddress.ip_address(ip).is_loopback:
+                return ""
+        except ValueError:
+            return ""
+        return ip
+
+    def _host_block_for(self, ip: str = "", browser: str = "",
+                        peer: str = "") -> Optional[dict]:
+        for block in self._host_blocks:
+            if ((ip and block["ip"] == ip) or (browser and block["browser"] == browser)
+                    or (peer and block["peer"] == peer)):
+                return block
+        return None
+
+    def _kick(self, guest_id: int) -> bool:
+        ws = self._guest_by_id(guest_id)
+        if ws is None:
+            return False
+        log.info("guest: the host disconnected %s", self._label(ws))
+        self._send_away(ws, "kicked")
+        return True
+
+    def _block(self, guest_id: int) -> bool:
+        ws = self._guest_by_id(guest_id)
+        if ws is None:
+            return False
+        who = self._who.get(ws, {})
+        self._block_seq += 1
+        block = {"id": self._block_seq, "name": self._label(ws),
+                 "ip": self._blockable_ip(who.get("ip", "")),
+                 "browser": who.get("browser", ""), "peer": who.get("peer", "")}
+        self._host_blocks.append(block)
+        # no address in the log: friends send their log in (Export debug log)
+        log.info("guest: the host blocked %s (%s)", block["name"], " + ".join(
+            k for k in ("ip", "browser", "peer") if block[k]) or "nothing to hold")
+        # their other tabs go too; others merely on the same address stay
+        for other in list(self._sockets):
+            them = self._who.get(other, {})
+            if other is ws or (block["browser"] and them.get("browser") == block["browser"]) \
+                    or (block["peer"] and them.get("peer") == block["peer"]):
+                self._send_away(other, "blocked")
+        return True
+
+    def _unblock(self, block_id: Optional[int]) -> None:
+        before = len(self._host_blocks)
+        self._host_blocks = [b for b in self._host_blocks
+                             if block_id is not None and b["id"] != block_id]
+        if len(self._host_blocks) != before:
+            log.info("guest: the host lifted %d block%s", before - len(self._host_blocks),
+                     "" if before - len(self._host_blocks) == 1 else "s")
+            self._notify_guests()
+
+    def _send_away(self, ws, why: str) -> None:
+        """Off the list at once (no more input or broadcasts), then the
+        'denied' message and the close, on a task of their own."""
+        self._sockets.discard(ws)
+        self._notify_guests()
+        task = asyncio.ensure_future(self._drop(ws, why))
+        self._drops.add(task)
+        task.add_done_callback(self._drops.discard)
+
+    @staticmethod
+    async def _drop(ws, why: str) -> None:
+        """Tell a guest why they are being sent away, then close. Their page
+        shows it and doesn't reconnect by itself."""
+        try:
+            await ws.send_json({"t": "denied", "why": why})
+        except Exception:
+            pass
+        try:
+            if isinstance(ws, web.WebSocketResponse):
+                await ws.close()
+            else:   # a fixed-link stream: the close carries the word too
+                await ws.close(5, f"denied {why}".encode())
+        except Exception:
+            pass
 
     # -- pushing core events to guests ------------------------------------------
 
@@ -1059,6 +1233,13 @@ def _no_constants(literal: str):
 
 def _clean_name(name: str) -> str:
     return " ".join(str(name).split())[:24]
+
+
+def _browser_id(raw: Any) -> str:
+    """The guest page's per-browser id, or "" when it sent none (an older
+    page) or something else."""
+    raw = str(raw or "").lower()
+    return raw if _BROWSER_ID.fullmatch(raw) else ""
 
 
 def _tokens_match(a: str, b: str) -> bool:

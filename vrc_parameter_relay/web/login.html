@@ -87,6 +87,8 @@ form.addEventListener("submit", async (event) => {
       say(why === "busy"
             ? "Too many sign-in attempts right now. Try again in a minute."
             : "Too many tries from your connection. Wait a few minutes.", "bad");
+    } else if (reply.status === 403 && (await reply.text()) === "blocked") {
+      say("The host blocked you from this session.", "bad");
     } else {
       say("That password isn't right.", "bad");
       pw.select();

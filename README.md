@@ -46,6 +46,10 @@ forwarding, no accounts, no setup.
   straight to your PC (peer-to-peer over [iroh](https://iroh.computer), end-to-end
   encrypted). Pause blocks guests but keeps the link; Reset link makes a new
   one and kicks everyone on the old one
+- Click **guests** to see who's connected: **✕ Disconnect** sends someone away
+  (a reload brings them back), **⊘ Block** keeps them out — from their browser,
+  and from their internet address where the app can see one — until you
+  unblock them or restart the app
 - Prefer a tunnel? *Link settings* still has the Cloudflare quick tunnel and
   a free ngrok static domain. Or type your own domain into *Share → Your own
   address* (setup guide: [docs/REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md))

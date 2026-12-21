@@ -18,7 +18,10 @@ Listeners receive plain-dict events:
   {"t": "board", "board", "values"}        (after edits / preset switch)
   {"t": "vrc_status", ...}
   {"t": "tunnel", ...}
-  {"t": "guests", "count", "names"}
+  {"t": "guests", "count", "names", "list", "blocked"}
+                                           (list: {"id", "name", "via", "address",
+                                           "browser", "same_address"}; blocked:
+                                           {"id", "name"} — GuestServer)
   {"t": "token", "token"}
   {"t": "sharing", "enabled"}
   {"t": "yolo", "enabled"}

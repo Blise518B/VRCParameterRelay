@@ -34,7 +34,9 @@ from .theme import (
 from .whats_new import WhatsNewDialog
 from .whats_new import should_show as whats_new_due
 from .whats_new import unseen as unseen_news
-from .widgets import CategoryBox, ControlCard, FlowLayout, ParamTree, TipToast, drag_ghost
+from .widgets import (
+    CategoryBox, ControlCard, FlowLayout, GuestPanel, ParamTree, TipToast, drag_ghost,
+)
 
 # settings whose change means: switch what carries the link
 LINK_KEYS = {"public_url", "share_method", "tunnel_provider", "ngrok_authtoken",
@@ -152,6 +154,11 @@ class MainWindow(QMainWindow):
         self.web.share_link = self.current_share_url   # admin panel Settings
         # one-time tips at the bottom of the window (the first VRCFury parameter)
         self.tip_toast = TipToast(self)
+        # who's connected, from the guests chip: Disconnect / Block / Unblock
+        self.guest_panel = GuestPanel(self)
+        self.guest_panel.kick.connect(lambda gid: self.web.kick_guest(gid))
+        self.guest_panel.block.connect(lambda gid: self.web.block_guest(gid))
+        self.guest_panel.unblock.connect(lambda bid: self.web.unblock(bid))
         self.statusBar().showMessage("Starting…")
         self._update_info: Optional[dict] = None  # newest release, once known
         self.update_label = QLabel()
@@ -362,7 +369,7 @@ class MainWindow(QMainWindow):
         self.vrc_chip = QLabel("VRChat: searching", objectName="Chip")
         self.guest_chip = QPushButton("guests: 0", objectName="ChipBtn")
         self.guest_chip.setCursor(Qt.PointingHandCursor)
-        self.guest_chip.setToolTip("Click to see who's connected")
+        self.guest_chip.setToolTip("Who's connected — disconnect or block someone there")
         self.guest_chip.clicked.connect(self._show_guest_list)
         lay.addWidget(self.vrc_chip)
         lay.addWidget(self.guest_chip)
@@ -654,8 +661,9 @@ class MainWindow(QMainWindow):
             self.guest_chip.setText(f"guests: {self.guest_count}")
             self.guest_chip.setToolTip(
                 "Connected: " + ", ".join(self.guest_names) if self.guest_names
-                else "Click to see who's connected")
+                else "Who's connected — disconnect or block someone there")
             self.share_dialog.update_guests(self.guest_count, self.guest_names)
+            self.guest_panel.set_guests(event.get("list") or [], event.get("blocked") or [])
         elif t == "token":
             self.share_dialog.refresh_state()
         elif t == "sharing":
@@ -1191,13 +1199,7 @@ class MainWindow(QMainWindow):
     # -- sharing ------------------------------------------------------------------------
 
     def _show_guest_list(self) -> None:
-        menu = QMenu(self)
-        if not self.guest_names:
-            menu.addAction("No guests connected").setEnabled(False)
-        else:
-            for name in self.guest_names:
-                menu.addAction(name)
-        menu.exec(self.guest_chip.mapToGlobal(self.guest_chip.rect().bottomLeft()))
+        self.guest_panel.toggle(self.guest_chip)
 
     def own_address(self) -> str:
         """The user's own address from the Share window ("" = none)."""
@@ -1445,7 +1447,10 @@ relays, end-to-end encrypted — no port forwarding). Guests see only your
 board — in the same theme and category colours you're using — and can
 set a display name so you know who's connected — click
 the <b>guests</b> chip to see the list (unnamed guests show as
-<i>Anonymous&nbsp;#N</i>). The red <b>STOP</b> button above the board is an
+<i>Anonymous&nbsp;#N</i>). There, <b>✕&nbsp;Disconnect</b> sends someone away
+(a reload brings them back) and <b>⊘&nbsp;Block</b> keeps them out — from
+their browser and, where the app can see it, their internet address — until
+you unblock them or restart the app. The red <b>STOP</b> button above the board is an
 emergency stop: it pauses everyone instantly without disconnecting them,
 then turns into <b>RESUME</b>. <b>Reset link</b> makes a new link and kicks
 everyone on the old one. Prefer the old way? <i>Link settings</i> switches

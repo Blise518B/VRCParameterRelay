@@ -644,15 +644,38 @@ QPushButton#TipBtn:hover {{ background: {accent}; color: #04120a; }}
 """
 
 
+def _guest_panel(*, panel: str, edge: str, text: str, muted: str, hover: str,
+                 red: str, red_edge: str, red_tint: str) -> str:
+    """Who's connected (widgets.GuestPanel): the menu's surface, a Danger
+    button for Block."""
+    return f"""
+QFrame#GuestPanel {{ background: {panel}; border: 1px solid {edge}; border-radius: 10px; }}
+QFrame#GuestPanel QLabel {{ background: transparent; }}
+QLabel#GuestHead {{ color: {muted}; font-size: 10px; font-weight: 700; padding-top: 2px; }}
+QLabel#GuestName {{ color: {text}; font-size: 13px; }}
+QLabel#GuestBlockedName {{ color: {muted}; font-size: 13px; }}
+QLabel#GuestNote {{ color: {muted}; font-size: 12px; }}
+QLabel#GuestAsk {{ color: {red}; font-size: 14px; font-weight: 650; }}
+QPushButton#GuestBtn, QPushButton#GuestBlock {{ padding: 4px 10px; font-size: 12px; }}
+QPushButton#GuestBtn:hover {{ background: {hover}; }}
+QPushButton#GuestBlock {{ color: {red}; border-color: {red_edge}; }}
+QPushButton#GuestBlock:hover {{ background: {red_tint}; border-color: {red}; }}
+"""
+
+
 THEMES = {
     "broker": BROKER_QSS + _card_states(
         "#5f6f64", "#7f8f81", ACCENTS["broker"],
         text="#c9d4cc", edge="#243029", well="#090d0a", selected="#14311f")
-    + _tip_toast(ACCENTS["broker"], text="#c9d4cc", tint="#10291a"),
+    + _tip_toast(ACCENTS["broker"], text="#c9d4cc", tint="#10291a")
+    + _guest_panel(panel="#0b0f0c", edge="#243029", text="#c9d4cc", muted="#7c8a80",
+                   hover="#0d1712", red="#ff5561", red_edge="#5c2228", red_tint="#170a0c"),
     "neon": NEON_QSS + _card_states(
         "#5f6f63", "#94a698", ACCENTS["neon"],
         text="#e6efe8", edge=_NEON_EDGE, well="#0f120f", selected="#1b5a30")
-    + _tip_toast(ACCENTS["neon"], text="#e6efe8", tint="#143a22"),
+    + _tip_toast(ACCENTS["neon"], text="#e6efe8", tint="#143a22")
+    + _guest_panel(panel="#121712", edge=_NEON_EDGE, text="#e6efe8", muted="#94a698",
+                   hover="#142418", red="#f87171", red_edge="#542a2a", red_tint="#2a1014"),
 }
 
 

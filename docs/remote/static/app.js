@@ -57,6 +57,21 @@ function parseFixed(hash) {
   return m ? { id: m[1].toLowerCase(), token: m[2].toLowerCase() } : null;
 }
 
+// A random id for this browser, one per host, sent when joining. It is what
+// the host's Block holds on to (the fixed link never shows the host an
+// address); nothing else uses it.
+const browserId = (() => {
+  const key = "vrcpr_bid" + (fixed ? ":" + fixed.id : "");
+  let id = "";
+  try { id = localStorage.getItem(key) || ""; } catch (e) {}
+  if (!/^[0-9a-f]{32}$/.test(id)) {
+    id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      (b) => b.toString(16).padStart(2, "0")).join("");
+    try { localStorage.setItem(key, id); } catch (e) {}
+  }
+  return id;
+})();
+
 // -- the fixed link's transport ---------------------------------------------
 // FixedSocket looks like the WebSocket the rest of this file uses (readyState,
 // send, close, onopen/onmessage/onclose), but underneath it is one iroh
@@ -91,7 +106,7 @@ class FixedSocket {
       this.pipe = pipe;
       this.readyState = WebSocket.OPEN;
       this.opened = fixedEverOpen = true;
-      this.write(JSON.stringify({ t: "join", k: fixed.token, n: guestName, v: 1 }));
+      this.write(JSON.stringify({ t: "join", k: fixed.token, n: guestName, b: browserId, v: 1 }));
       if (this.onopen) this.onopen();
       for (;;) {
         const data = await pipe.recv();
@@ -135,6 +150,8 @@ function connectFixed() {
     const why = ws.reason;
     if (/denied link/.test(why)) { linkRevoked(); return; }
     if (/denied full/.test(why)) { boardFull(); return; }
+    if (/denied kicked/.test(why)) { sentAway("kicked"); return; }
+    if (/denied blocked/.test(why)) { sentAway("blocked"); return; }
     // never reached: the host isn't sharing right now (or the app is closed);
     // a link that worked before: it dropped, or the host stopped
     setStatus(false, ws.opened ? "reconnecting…"
@@ -156,6 +173,15 @@ function boardFull() {
   setTimeout(() => { hideOverlay(); connect(); }, 15000);
 }
 
+// The host pressed Disconnect or Block on this guest: say so, and don't
+// reconnect by itself. A reload joins again — unless blocked.
+function sentAway(why) {
+  hideNameGate();
+  setStatus(false, why === "blocked" ? "blocked" : "disconnected");
+  showOverlay(why === "blocked" ? "The host blocked you from this session."
+    : "The host disconnected you. Reload the page to join again.");
+}
+
 function connect() {
   if (fixed) { connectFixed(); return; }
   const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -163,7 +189,7 @@ function connect() {
   // a cookie and bounces the browser to the bare address on arrival). A
   // signed-in browser sends its cookie by itself, so nothing is appended.
   ws = new WebSocket(`${proto}://${location.host}/ws?n=${encodeURIComponent(guestName)}`
-    + (token ? `&k=${encodeURIComponent(token)}` : ""));
+    + `&b=${browserId}` + (token ? `&k=${encodeURIComponent(token)}` : ""));
 
   ws.onopen = () => { retryMs = 1000; setStatus(true, "connected"); };
   ws.onmessage = onMessage;
@@ -224,6 +250,7 @@ function onMessage(ev) {
     case "denied":
       ws.onclose = null;
       ws.close();
+      if (msg.why === "kicked" || msg.why === "blocked") { sentAway(msg.why); return; }
       if (fixed) {   // the relay says which: a reset link, or a full board
         if (msg.why === "full") boardFull(); else linkRevoked();
         return;

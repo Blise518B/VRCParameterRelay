@@ -83,7 +83,7 @@ function connect() {
     if (msg.t === "admin_state") {
       // snapshots are built when sent and every change produces one, so the
       // newest simply wins — never gate this, a lost reply would freeze us
-      S = msg; applyStyle(msg.style); render();
+      S = msg; applyStyle(msg.style); render(); renderGuests();
       refreshSettingsLive(); settingsReply(msg);
     } else if (msg.t === "param_batch") {  // 50ms server-side batches
       Object.entries(msg.params).forEach(([name, [value]]) => {
@@ -453,7 +453,76 @@ $("menu").addEventListener("click", (e) => {
 });
 document.addEventListener("click", (e) => {
   if (!e.target.closest("#menu")) closeMenu();
+  // the chip's own click toggles the guest list
+  if (!e.target.closest("#guestPanel") && !e.target.closest("#guestChip")) closeGuests();
 }, true);
+
+// -- who's connected (the guests chip): Disconnect / Block / Unblock --------
+// Same words as the desktop's GuestPanel (widgets.block_question).
+function blockQuestion(g) {
+  const address = !!g.address, browser = !!g.browser;
+  let where = "", escape;
+  if (address && browser) {
+    where = " from this browser or this internet address";
+    escape = "With another browser on another network they could join again.";
+  } else if (browser) {
+    where = " from this browser";
+    escape = "In another browser or on another device they could join again.";
+  } else if (address) {
+    where = " from this internet address";
+    escape = "From another internet address they could join again.";
+  } else {
+    escape = "Their page is an older version, so a reload lets them back in.";
+  }
+  let text = `Block ${g.name}?\n\nThey're disconnected and can't rejoin${where} until `
+    + `you unblock them or restart the relay. ${escape}`;
+  const others = g.same_address || [];
+  if (others.length) text += `\n\nAlso on that internet address: ${others.join(", ")}. `
+    + "They stay connected, but couldn't rejoin either.";
+  return text;
+}
+function renderGuests() {
+  const panel = $("guestPanel");
+  if (!S || panel.classList.contains("hidden")) return;
+  const guests = S.guest_list || [], blocked = S.blocked || [];
+  let html = '<div class="head">CONNECTED</div>';
+  html += guests.length ? guests.map((g) => `<div class="grow">
+      <span class="gname" title="${g.via === "fixed" ? "On the fixed link" : "On the web link"}">${esc(g.name)}</span>
+      <button class="btn small" data-kick="${g.id}"
+        title="Send them away now. A reload of their page brings them back.">✕ Disconnect</button>
+      <button class="btn small danger" data-block="${g.id}"
+        title="Send them away and keep them out for now (asks first).">⊘ Block</button></div>`).join("")
+    : '<div class="item disabled">No guests connected</div>';
+  if (blocked.length) {
+    html += '<div class="sep"></div><div class="head">BLOCKED · UNTIL THE RELAY RESTARTS</div>'
+      + blocked.map((b) => `<div class="grow"><span class="gname muted">${esc(b.name)}</span>
+        <button class="btn small" data-unblock="${b.id}" title="Let them join again">Unblock</button></div>`).join("");
+  }
+  panel.innerHTML = html;
+}
+function toggleGuests(chip) {
+  const panel = $("guestPanel");
+  if (!panel.classList.contains("hidden")) { closeGuests(); return; }
+  panel.classList.remove("hidden");
+  renderGuests();
+  const r = chip.getBoundingClientRect(), w = panel.getBoundingClientRect().width;
+  panel.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + "px";
+  panel.style.top = (r.bottom + 6) + "px";
+}
+function closeGuests() { $("guestPanel").classList.add("hidden"); }
+$("guestPanel").addEventListener("click", (e) => {
+  const el = e.target.closest("button");
+  if (!el) return;
+  if (el.dataset.kick) {
+    send("kick_guest", { id: Number(el.dataset.kick) });
+  } else if (el.dataset.block) {
+    const g = (S.guest_list || []).find((x) => x.id === Number(el.dataset.block));
+    if (g && confirm(blockQuestion(g))) send("block_guest", { id: g.id });
+  } else if (el.dataset.unblock) {
+    send("unblock_guest", { id: Number(el.dataset.unblock) });
+  }
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeGuests(); });
 
 // -- modal (control editor) ----------------------------------------------
 function editControl(c) {
@@ -811,11 +880,7 @@ document.addEventListener("click", (e) => {
     items.forEach((it, i) => it.i = i);
     popup(items, e.clientX, e.clientY);
   } else if (t.id === "guestChip") {
-    const items = (S.guest_names && S.guest_names.length)
-      ? S.guest_names.map((n) => ({ text: n, disabled: true }))
-      : [{ text: "No guests connected", disabled: true }];
-    items.forEach((it, i) => it.i = i);
-    popup(items, e.clientX, e.clientY);
+    toggleGuests(t);
   } else if (t.id === "resyncBtn") {
     send("resync", {});
   } else if (t.id === "dockToggle") {
