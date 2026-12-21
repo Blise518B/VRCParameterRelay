@@ -169,6 +169,49 @@ class TipToast(QFrame):
         super().leaveEvent(event)
 
 
+class Spotlight(QFrame):
+    """An outline that blinks around a widget so the eye lands on it — where
+    What's new's "Take me there" leads. Drawn over the window, not on the
+    widget itself, so any button or field can be pointed at whatever its own
+    style sheet says. Clicks go through it."""
+
+    # (ms from the jump, lit?): lit, out for a blink, lit again, gone —
+    # one beat pulls the eye without being a flashing light (OGP's timing)
+    BEATS = ((0, True), (450, False), (700, True), (2400, False))
+    PAD = 5
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("Spotlight")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.target: Optional[QWidget] = None
+        self._run = 0   # a newer point_at cancels the beats of an older one
+        self.hide()
+
+    def point_at(self, target: QWidget, accent: str) -> None:
+        self.target = target
+        self.setStyleSheet(
+            f"#Spotlight {{ border: 2px solid {accent}; border-radius: 10px; "
+            f"background: rgba(49,242,114,0.10); }}")
+        self._run += 1
+        for at_ms, lit in self.BEATS:
+            QTimer.singleShot(at_ms, lambda run=self._run, lit=lit: self._beat(run, lit))
+
+    def _beat(self, run: int, lit: bool) -> None:
+        if run != self._run:
+            return
+        if not lit or self.target is None or not self.target.isVisible():
+            self.hide()
+            return
+        window = self.parentWidget()
+        spot = self.target.mapTo(window, QPoint(0, 0))
+        self.setGeometry(QRect(spot, self.target.size()).adjusted(
+            -self.PAD, -self.PAD, self.PAD, self.PAD))
+        self.raise_()
+        self.show()
+
+
 def block_question(guest: dict, restart: str = "restart the app") -> tuple[str, str, str]:
     """(title, what happens, who else is affected) for Block's confirmation.
     `guest` is an entry of the guests event's list (GuestServer._guest_list).

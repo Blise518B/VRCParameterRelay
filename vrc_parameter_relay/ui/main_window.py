@@ -35,7 +35,8 @@ from .whats_new import WhatsNewDialog
 from .whats_new import should_show as whats_new_due
 from .whats_new import unseen as unseen_news
 from .widgets import (
-    CategoryBox, ControlCard, FlowLayout, GuestPanel, ParamTree, TipToast, drag_ghost,
+    CategoryBox, ControlCard, FlowLayout, GuestPanel, ParamTree, Spotlight, TipToast,
+    drag_ghost,
 )
 
 # settings whose change means: switch what carries the link
@@ -159,6 +160,8 @@ class MainWindow(QMainWindow):
         self.guest_panel.kick.connect(lambda gid: self.web.kick_guest(gid))
         self.guest_panel.block.connect(lambda gid: self.web.block_guest(gid))
         self.guest_panel.unblock.connect(lambda bid: self.web.unblock(bid))
+        # where What's new's "Take me there" points (reveal)
+        self.spotlight = Spotlight(self)
         self.statusBar().showMessage("Starting…")
         self._update_info: Optional[dict] = None  # newest release, once known
         self.update_label = QLabel()
@@ -294,6 +297,28 @@ class MainWindow(QMainWindow):
         pages = unseen_news(self.core.store.settings)  # before marking them seen
         self.core.store.set("last_seen_version", __version__)
         WhatsNewDialog(self, pages).exec()
+
+    # Where What's new's "Take me there" can lead (whats_new.py names them).
+    REVEAL_PLACES = ("guests", "find", "hide")
+
+    def reveal(self, place: str) -> bool:
+        """Open the spot a change lives in and blink an outline around it.
+        False for a place this window doesn't have."""
+        if place == "guests":
+            if not self.guest_panel.isVisible():
+                self.guest_panel.toggle(self.guest_chip)
+            target = self.guest_chip
+        elif place in ("find", "hide"):
+            self.params_dock.setVisible(True)
+            # Find shows only while VRChat is connected, the Hiding line only
+            # while something is hidden: otherwise the filter box beside them
+            want = self.find_btn if place == "find" else self.filter_fold
+            target = want if want.isVisibleTo(self) else self.search
+        else:
+            return False
+        accent = accent_of(self.core.store.settings.get("theme") or "neon")
+        self.spotlight.point_at(target, accent)
+        return True
 
     def closeEvent(self, event) -> None:
         size = self.normalGeometry().size()  # pre-maximize size, not the screen's
@@ -1526,13 +1551,19 @@ class HelpDialog(QDialog):
         lay.addWidget(browser)
         row = QHBoxLayout()
         news = QPushButton("What's new")
-        news.clicked.connect(lambda: WhatsNewDialog(parent).exec())
+        news.clicked.connect(lambda: self._open_news(parent))
         row.addWidget(news)
         row.addStretch(1)
         close = QPushButton("Close")
         close.clicked.connect(self.accept)
         row.addWidget(close)
         lay.addLayout(row)
+
+    def _open_news(self, main: "MainWindow") -> None:
+        news = WhatsNewDialog(main)
+        news.exec()
+        if news.jumped:   # "Take me there": Help steps aside for the outline
+            self.accept()
 
 
 class SettingsDialog(QDialog):

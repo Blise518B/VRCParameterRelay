@@ -660,6 +660,7 @@ QPushButton#GuestBtn, QPushButton#GuestBlock {{ padding: 4px 10px; font-size: 12
 QPushButton#GuestBtn:hover {{ background: {hover}; }}
 QPushButton#GuestBlock {{ color: {red}; border-color: {red_edge}; }}
 QPushButton#GuestBlock:hover {{ background: {red_tint}; border-color: {red}; }}
+QPushButton#NewsGo {{ padding: 4px 12px; font-size: 12px; }}
 """
 
 

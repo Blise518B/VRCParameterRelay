@@ -11,12 +11,17 @@ an update the panel pages through each release newer than
 last_seen_version (Back / Next), so jumping from 1.3 to 1.5 shows 1.5's
 news and then 1.4's. Help → What's new pages through all of them. Add a
 page for each new feature release; never overwrite an older one.
+
+Each change is a title and a sentence or two (OscGoesPurrr's What's new).
+One that lives somewhere in the window names it as its last field (a key
+of MainWindow.REVEAL_PLACES): it gets a "Take me there" button, which
+closes the panel, opens that spot and blinks an outline around it.
 """
 from __future__ import annotations
 
 from typing import NamedTuple, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
@@ -28,13 +33,45 @@ from .theme import accent_of
 
 class Release(NamedTuple):
     version: tuple[int, int]
-    headline: tuple[str, str, str]        # icon, title, text (rich text)
-    also: tuple[tuple[str, str, str], ...]
+    #: icon, title, text (rich text), and optionally where it lives
+    headline: tuple
+    also: tuple
     #: offer the switch from the Cloudflare tunnel to the fixed link (1.4)
     fixed_link_switch: bool = False
 
 
+def _parts(item: tuple) -> tuple[str, str, str, str]:
+    """(icon, title, text, place); place "" when the change has no spot."""
+    return tuple(item) + ("",) * (4 - len(item))
+
+
 RELEASES = (
+    Release(
+        (1, 7),
+        ("👥", "Send a guest away",
+         "Click <b>guests</b> to see who's connected. <b>✕ Disconnect</b> sends "
+         "someone away, and a reload brings them back. <b>⊘ Block</b> keeps them "
+         "out until you unblock them or restart the app.",
+         "guests"),
+        (
+            ("🔍", "Find a parameter by using it",
+             "Press Find, flip something in VRChat's menu, and the parameter "
+             "that changed comes out on top.",
+             "find"),
+            ("🧹", "A shorter parameter list",
+             "VRChat's own, face tracking, GoGo Loco and other parameters "
+             "nobody puts on a board are hidden. The Hiding line lets you pick.",
+             "hide"),
+            ("🔁", "VRCFury's new names",
+             "VRCFury 1.1490 and newer names parameters like VF_ab12Cd34_Hoodie. "
+             "Controls follow most of them after an upload; one that can't be "
+             "told apart turns grey."),
+            ("📌", "Names that stay put",
+             "Tick <i>Use a global parameter</i> on a VRCFury toggle or SPS "
+             "socket and its name never changes again. A control follows the "
+             "switch when the new name matches its old one or its label."),
+        ),
+    ),
     Release(
         (1, 6),
         ("🔁", "Your board survives avatar updates",
@@ -149,6 +186,7 @@ class WhatsNewDialog(QDialog):
         settings = main.core.store.settings
         self.accent = accent_of(settings.get("theme") or "neon")
         self.releases = list(releases) if releases else releases_up_to_now()
+        self.jumped = ""   # the place a "Take me there" went to, if one did
 
         lay = QVBoxLayout(self)
         lay.setSpacing(14)
@@ -205,7 +243,7 @@ class WhatsNewDialog(QDialog):
         # The headline feature gets a card of its own: one styled label, title
         # and text together (a frame holding a layout of wrapped labels let
         # the switch row draw over the text).
-        icon, title, text = release.headline
+        icon, title, text, place = _parts(release.headline)
         card = QLabel(
             f'<div style="color:{self.accent}; font-size:20px; font-weight:700;">'
             f'{icon}&nbsp; {title}</div>'
@@ -220,6 +258,11 @@ class WhatsNewDialog(QDialog):
         # tall its wrapped text is
         card.setContentsMargins(16, 14, 16, 14)
         lay.addWidget(card)
+        if self._can_reveal(place):
+            go_row = QHBoxLayout()
+            go_row.addStretch(1)
+            go_row.addWidget(self._go_button(place))
+            lay.addLayout(go_row)
 
         if release.fixed_link_switch:
             # an update keeps the Cloudflare tunnel it had (store.py) — offer
@@ -239,7 +282,10 @@ class WhatsNewDialog(QDialog):
             lay.addWidget(self.switch_box)
 
         lay.addWidget(_caption(f"ALSO NEW IN v{shown}"))
-        for icon, title, text in release.also:
+        for item in release.also:
+            icon, title, text, place = _parts(item)
+            # OGP's row: the icon beside the title line, the text hanging
+            # under the title, "Take me there" on the right
             row = QHBoxLayout()
             row.setSpacing(10)
             glyph = QLabel(icon)
@@ -247,13 +293,42 @@ class WhatsNewDialog(QDialog):
             glyph.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
             glyph.setStyleSheet("font-size:16px;")
             row.addWidget(glyph)
-            item = QLabel(f"<b>{title}</b> — {text}")
-            item.setWordWrap(True)
-            item.setTextFormat(Qt.RichText)
-            item.setStyleSheet("font-size:12px;")
-            row.addWidget(item, 1)
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            name = QLabel(title, objectName="NewsTitle")
+            name.setTextFormat(Qt.RichText)
+            name.setStyleSheet("font-size:13px; font-weight:650;")
+            col.addWidget(name)
+            body = QLabel(text, objectName="NewsText")
+            body.setWordWrap(True)
+            body.setTextFormat(Qt.RichText)
+            body.setStyleSheet("color:#94a698; font-size:12px;")
+            col.addWidget(body)
+            row.addLayout(col, 1)
+            if self._can_reveal(place):
+                row.addWidget(self._go_button(place), 0, Qt.AlignVCenter)
             lay.addLayout(row)
         return page
+
+    # -- "Take me there" -------------------------------------------------------
+
+    def _can_reveal(self, place: str) -> bool:
+        return bool(place) and place in getattr(self.main, "REVEAL_PLACES", ())
+
+    def _go_button(self, place: str) -> QPushButton:
+        go = QPushButton("Take me there", objectName="NewsGo")
+        go.setCursor(Qt.PointingHandCursor)
+        go.setProperty("place", place)
+        go.setAutoDefault(False)   # Enter still pages on / closes
+        go.clicked.connect(lambda _=False, p=place: self._go(p))
+        return go
+
+    def _go(self, place: str) -> None:
+        """Close, then open that spot and point at it — once the panel is
+        gone, so the outline isn't drawn behind it."""
+        self.jumped = place
+        self.accept()
+        QTimer.singleShot(0, lambda: self.main.reveal(place))
 
     def show_page(self, index: int) -> None:
         self.index = max(0, min(index, len(self.pages) - 1))
