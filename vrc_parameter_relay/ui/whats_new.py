@@ -60,7 +60,7 @@ RELEASES = (
              "find"),
             ("🧹", "A shorter parameter list",
              "VRChat's own, face tracking, GoGo Loco and other parameters "
-             "nobody puts on a board are hidden. The Hiding line lets you pick.",
+             "nobody puts on a board are hidden. The Filter button lets you pick.",
              "hide"),
             ("🔁", "VRCFury's new names",
              "VRCFury 1.1490 and newer names parameters like VF_ab12Cd34_Hoodie. "

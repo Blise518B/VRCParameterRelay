@@ -28,14 +28,18 @@ forwarding, no accounts, no setup.
   gone turns grey — drop a parameter onto it (or ⋯ → *Change parameter…*)
   to point it at another one
 - The parameter panel leaves out known parameters nobody puts on a board —
-  VRChat's own, GoGo Loco, face tracking, PhysBone states, SPS haptics,
-  VRCFury's internals. *Hiding N known parameters* opens a chip per group to
-  bring one back; a filter search still finds them, and a parameter on your
-  board is never hidden
+  VRChat's own, GoGo Loco, face tracking, PhysBone states, positions (GPS),
+  haptics contacts, PC stats, VRCFury's internals and its parameter
+  compressor. *Filter* turns that off, brings single groups back, or shows
+  only SPS or VRCFury toggles; a search still finds what is hidden, and a
+  parameter on your board is never hidden. A row lights up when its value
+  changes
 - **Find** a parameter by using it: press *Find* in the parameter panel (or
   in *Change parameter…*), keep still for a moment, then flip the thing in
-  VRChat's menu two or three times — it comes out on top. Parameters that move
-  by themselves (physbones, contacts, face tracking, VRChat's own) stay out.
+  VRChat's menu two or three times. What changed last is on top and lights up,
+  what you flipped before is right below; things that move by themselves go
+  last, and what *Filter* hides stays out. It says so when nothing is coming
+  in from VRChat at all.
   Handy for VRCFury's SPS socket toggles, which are all called
   `VF_<code>_Socket` since VRCFury 1.1490
 - Number (Int) parameters work as toggles and hold buttons too — each one

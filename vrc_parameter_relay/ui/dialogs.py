@@ -14,7 +14,11 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import VRCFURY_GLOBAL_TIP, strip_vrcfury, vrcfury_tag
+from ..finder import FLIP_TEXT, LISTEN_TEXT, SILENT_TEXT, best_match
+from ..param_filters import ParamFilter
 from ..webserver import compose_public_url, lan_ip, normalize_public_url
+from .theme import accent_of
+from .widgets import PointerHold, RowBlink
 
 KIND_CHOICES = {
     "Bool": [("Toggle switch", "toggle"), ("Hold button", "button")],
@@ -140,18 +144,24 @@ class ParamPickerDialog(QDialog):
     With a `finder` (only while the worn avatar is shown) it also offers
     Find: flip the thing in VRChat and what changed comes to the top - the
     way to find a VRCFury SPS socket, whose new name has nothing to filter
-    on (VF_<hash>_Socket)."""
+    on (VF_<hash>_Socket). `filters` is what the parameter panel's Filter
+    button is set to; Find leaves the same things out here, the plain list
+    has everything."""
 
     def __init__(self, parent: QWidget, params: dict[str, dict], current: str,
-                 missing: bool, finder=None) -> None:
+                 missing: bool, finder=None,
+                 filters: Optional[ParamFilter] = None,
+                 accent: str = accent_of()) -> None:
         super().__init__(parent)
         self.setWindowTitle("Change parameter")
         self.setMinimumSize(380, 440)
         self._finder = finder
+        self._filters = filters or ParamFilter()
         self._finding = False
         self._find_cands: dict[str, dict] = {}
         self._find_order: list[str] = []
         self._find_best: Optional[str] = None
+        self._find_picked = False  # a row was clicked: leave the selection alone
         lay = QVBoxLayout(self)
         lay.setSpacing(8)
         now = QLabel(
@@ -184,7 +194,15 @@ class ParamPickerDialog(QDialog):
         self.status.setStyleSheet("color:#eafff0; font-size:12px; font-weight:600;")
         self.status.setVisible(False)
         lay.addWidget(self.status)
+        self.left_out = QLabel()  # what Find found and the filter hides
+        self.left_out.setWordWrap(True)
+        self.left_out.setStyleSheet("color:#8ba58f; font-size:12px;")
+        self.left_out.setVisible(False)
+        lay.addWidget(self.left_out)
         self.list = QListWidget()
+        self._blink = RowBlink(self.list, accent)
+        self._pointer = PointerHold(self.list)
+        self.list.itemPressed.connect(self._row_picked)
         self._items: dict[str, QListWidgetItem] = {}
         for name in sorted(params, key=lambda n: (n.lower(), n)):
             if name == current:
@@ -250,6 +268,7 @@ class ParamPickerDialog(QDialog):
         self._finder.start()
         self._finding = True
         self._find_cands, self._find_order, self._find_best = {}, [], None
+        self._find_picked = False
         self.find_btn.setText("Stop")
         self.find_btn.setChecked(True)
         self.status.setVisible(True)
@@ -264,22 +283,32 @@ class ParamPickerDialog(QDialog):
             self._end_find()
             return
         phase = self._finder.phase()
-        cands = self._finder.candidates() if phase == "watching" else []
+        cands, note = self._filters.split(
+            self._finder.candidates() if phase == "watching" else [])
         if phase == "listening":
-            self.status.setText("Keep still for a moment…")
+            self.status.setText(LISTEN_TEXT)
+        elif not cands and self._finder.silent():
+            self.status.setText(SILENT_TEXT)
         elif not cands:
-            self.status.setText("Now flip it in VRChat's menu, two or three times.")
+            self.status.setText(FLIP_TEXT)
         else:
-            self.status.setText("Best match on top: pick it and press OK.")
-        self._find_cands = {c["name"]: c for c in cands}
-        order = [c["name"] for c in cands if c["name"] in self._items]
-        for name in order:
-            c = self._find_cands[name]
+            self.status.setText("What changed last is on top: pick it and press OK.")
+        self.left_out.setText(note)
+        self.left_out.setVisible(bool(note))
+        cands = [c for c in cands if c["name"] in self._items]
+        for c in cands:
+            name, before = c["name"], self._find_cands.get(c["name"])
+            if before is None or before["changes"] != c["changes"]:
+                self._blink.hit(name, c["ptype"])
             # the count first: long names would push it out of sight
             self._items[name].setText(
                 f"{c['changes']}×   {name}    ({c['ptype']}) · {_short_value(c['value'])}")
+        self._find_cands = {c["name"]: c for c in cands}
+        order = [c["name"] for c in cands]
         if order == self._find_order:
             return
+        if self._find_order and self._pointer.holding():
+            return  # the mouse is on its way to a row: don't move it away
         current = self.list.currentItem()
         for pos, name in enumerate(order):  # candidates to the top, best first
             item = self._items[name]
@@ -287,14 +316,20 @@ class ParamPickerDialog(QDialog):
             if row != pos:
                 self.list.takeItem(row)
                 self.list.insertItem(pos, item)
+        new_top = order[:1] != self._find_order[:1]
         self._find_order = order
-        best = order[0] if order else None
-        if best and best != self._find_best:  # preselect a new best match
-            self._find_best = best
+        best = best_match(cands)
+        if best and best != self._find_best and not self._find_picked:
+            self._find_best = best  # preselect a new best match
             current = self._items[best]
         self._apply_filter()
         if current is not None and not current.isHidden():
             self.list.setCurrentItem(current)
+        if new_top:
+            self.list.scrollToTop()
+
+    def _row_picked(self, *_args) -> None:
+        self._find_picked = self._finding
 
     def _end_find(self) -> None:
         self._timer.stop()
@@ -306,6 +341,7 @@ class ParamPickerDialog(QDialog):
         self.find_btn.setChecked(False)
         self.find_btn.setText("Find")
         self.status.setVisible(False)
+        self.left_out.setVisible(False)
         # back to name order, the texts as they were
         items = sorted(self._items.items(), key=lambda kv: (kv[0].lower(), kv[0]))
         for row, (_name, item) in enumerate(items):

@@ -32,6 +32,7 @@ import copy
 import logging
 import re
 import threading
+import time
 from collections import Counter
 from typing import Any, Callable, Iterable, Mapping, Optional
 
@@ -236,7 +237,8 @@ class AppCore:
         # the fallback poll re-checks every 10 s and must not log them again
         self._unfollowed_logged: set[str] = set()
         # "Find by using it": which parameter the person flips in VRChat
-        self.finder = ParamFinder()
+        self.finder = ParamFinder(
+            heard_ago=lambda: time.time() - self.link.last_received)
         self._profile_disk_mtime = (store.profile_mtime(self.avatar_id)
                                     if self.avatar_id else 0.0)
         self._seed_params_from_profile()
@@ -378,7 +380,7 @@ class AppCore:
                 return  # same live avatar re-confirmed; don't disturb the view
             self.live_avatar_id = avatar_id
             self.store.set("last_avatar_id", avatar_id)
-        self.finder.stop()  # a search was about the avatar that's gone now
+        self.finder.forget()  # a search was about the avatar that's gone now
         log.info("live avatar changed: %s", avatar_id)
         if not self.open_avatar(avatar_id):
             # already viewing it (e.g. opened offline before VRChat caught up)

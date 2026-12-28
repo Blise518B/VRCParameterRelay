@@ -18,9 +18,11 @@ from . import DATA_DIR_NAME
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "web_port": 3080,
-    # the parameter panel's "Hide:" chips, {group key: hidden}
-    # (param_filters.SETTING_KEY); {} = every known group hidden
+    # the parameter panel's Filter button: the "Hide:" chips, {group key:
+    # hidden} (param_filters.SETTING_KEY; {} = every known group hidden), and
+    # the switch over all of them
     "param_hidden_groups": {},
+    "param_filters_on": True,
     "osc_send_host": "127.0.0.1",   # fallback — real target comes from VRChat's OSCQuery HOST_INFO
     "osc_send_port": 9000,
     # VRChat on another device on the same network (Quest standalone, an

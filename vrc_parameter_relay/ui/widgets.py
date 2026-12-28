@@ -1,19 +1,22 @@
 """Reusable UI pieces: flow layout, control cards, category boxes."""
 from __future__ import annotations
 
+import time
 from typing import Any, Optional
 
 from PySide6.QtCore import (
-    QEvent, QMimeData, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer, Signal,
+    QEvent, QMimeData, QObject, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer,
+    Signal,
 )
 from PySide6.QtGui import QColor, QDrag, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLayout,
-    QLineEdit, QMainWindow, QMenu, QPushButton, QSlider, QSpinBox, QToolButton,
-    QTreeWidget, QVBoxLayout, QWidget, QWidgetItem,
+    QLineEdit, QMainWindow, QMenu, QPushButton, QSlider, QSpinBox, QStyle,
+    QStyledItemDelegate, QToolButton, QTreeWidget, QVBoxLayout, QWidget, QWidgetItem,
 )
 
 from ..core import VRCFURY_GLOBAL_TIP, int_switch_values, vrcfury_tag
+from ..finder import BlinkGate, ListHold
 from .theme import CATEGORY_COLOR_LABELS, CATEGORY_PALETTE
 
 SLIDER_STEPS = 1000
@@ -73,6 +76,83 @@ class ParamTree(QTreeWidget):
         drag.setHotSpot(QPoint(20, 20))
         drag.exec(Qt.CopyAction)
         clear_drag_ghost()
+
+
+class RowBlink(QStyledItemDelegate):
+    """Lights a parameter's row up when its value changes and lets it fade, so
+    the eye finds what just happened. For a list whose rows carry the
+    parameter's name (Qt.UserRole, first column)."""
+
+    FADE = 1.2      # seconds
+    ALPHA = 150     # of the accent, right after the change
+
+    def __init__(self, view, accent: str) -> None:
+        super().__init__(view)
+        self._view = view
+        self._gate = BlinkGate()
+        self._lit: dict[str, float] = {}    # name -> when it changed
+        self.set_accent(accent)
+        self._timer = QTimer(self, interval=40)
+        self._timer.timeout.connect(self._tick)
+        view.setItemDelegate(self)
+
+    def set_accent(self, accent: str) -> None:
+        self._color = QColor(accent)
+
+    def hit(self, name: str, ptype: str) -> None:
+        """`name` changed (its row is in the list right now)."""
+        if self._gate.hit(name, ptype) and self._view.isVisible():
+            self._lit[name] = time.monotonic()
+            if not self._timer.isActive():
+                self._timer.start()
+
+    def level(self, name: str) -> float:
+        """1 right after a change, down to 0 (dark)."""
+        at = self._lit.get(name)
+        return 0.0 if at is None else max(0.0, 1.0 - (time.monotonic() - at) / self.FADE)
+
+    def _tick(self) -> None:
+        self._lit = {name: at for name, at in self._lit.items() if self.level(name) > 0}
+        self._view.viewport().update()
+        if not self._lit:
+            self._timer.stop()
+
+    def paint(self, painter, option, index) -> None:
+        level = self.level(index.siblingAtColumn(0).data(Qt.UserRole)) if self._lit else 0
+        if level <= 0:
+            super().paint(painter, option, index)
+            return
+        color = QColor(self._color)
+        if option.state & QStyle.State_Selected:    # its own background would cover it
+            super().paint(painter, option, index)
+            color.setAlpha(int(self.ALPHA * level / 2))
+            painter.fillRect(option.rect, color)
+        else:
+            color.setAlpha(int(self.ALPHA * level))
+            painter.fillRect(option.rect, color)
+            super().paint(painter, option, index)
+
+
+class PointerHold(QObject):
+    """finder.ListHold for a list view: `holding()` while the mouse is busy
+    over it, so nothing re-sorts under a double-click or a drag."""
+
+    _EVENTS = (QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonRelease,
+               QEvent.MouseButtonDblClick)
+
+    def __init__(self, view) -> None:
+        super().__init__(view)
+        self._hold = ListHold()
+        view.viewport().setMouseTracking(True)
+        view.viewport().installEventFilter(self)
+
+    def eventFilter(self, _obj, event) -> bool:  # noqa: N802
+        if event.type() in self._EVENTS:
+            self._hold.touch()
+        return False
+
+    def holding(self) -> bool:
+        return self._hold.holding()
 
 
 class TipToast(QFrame):

@@ -192,9 +192,8 @@ def main() -> None:
     news = WhatsNewDialog(window, [newest])
     open_and_go(window, news, "hide")
     pump(60)
-    check("(something is hidden: the Hiding line is there)", window.filter_fold.isVisible())
-    check("hide: the outline is on the Hiding line", spot.target is window.filter_fold
-          and around(spot, window.filter_fold, window))
+    check("hide: the outline is on the Filter button", spot.target is window.filter_btn
+          and around(spot, window.filter_btn, window))
     check("a second jump restarts the blink", spot.isVisible())
 
     # -- from Help ----------------------------------------------------------------------------------
