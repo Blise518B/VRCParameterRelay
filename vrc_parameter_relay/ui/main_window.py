@@ -92,8 +92,51 @@ def _reveal_file(path: Path) -> None:
 
 
 class CoreBridge(QObject):
-    """Marshals AppCore events (worker threads) onto the Qt main thread."""
+    """Marshals AppCore events (worker threads) onto the Qt main thread.
+
+    VRChat can stream thousands of values a second, far more than anyone
+    sees. The first one is shown at once, the ones after it are gathered (the
+    newest value per parameter) and shown together every BATCH_MS, as one
+    {"t": "params", "values": {name: (ptype, value)}} event."""
     event = Signal(object)
+    _waiting = Signal()
+
+    BATCH_MS = 50
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+        self._values: dict[str, tuple[str, Any]] = {}
+        self._timer = QTimer(self, singleShot=True, interval=self.BATCH_MS)
+        self._timer.timeout.connect(self._show)
+        self._waiting.connect(self._on_waiting)
+
+    def post(self, event: dict) -> None:
+        """AppCore's listener; called from any thread."""
+        if event["t"] == "param":
+            with self._lock:
+                first = not self._values
+                self._values[event["name"]] = (event["ptype"], event["value"])
+            if first:
+                self._waiting.emit()
+            return
+        self._send()    # what came before this event stays before it
+        self.event.emit(event)
+
+    def _send(self) -> bool:
+        with self._lock:
+            values, self._values = self._values, {}
+        if values:
+            self.event.emit({"t": "params", "values": values})
+        return bool(values)
+
+    def _on_waiting(self) -> None:
+        if not self._timer.isActive():
+            self._show()
+
+    def _show(self) -> None:
+        if self._send():
+            self._timer.start()
 
 
 HEADER_H = 58          # header and dock title share one height so borders align
@@ -143,7 +186,7 @@ class MainWindow(QMainWindow):
 
         self.bridge = CoreBridge()
         self.bridge.event.connect(self._on_event)
-        core.add_listener(self.bridge.event.emit)
+        core.add_listener(self.bridge.post)
         tunnel.on_change = lambda st: core.emit({"t": "tunnel", **st})
         self.fixed.on_change = lambda st: core.emit({"t": "fixed_link", **st})
 
@@ -690,11 +733,13 @@ class MainWindow(QMainWindow):
 
     def _on_event(self, event: dict) -> None:
         t = event.get("t")
-        if t == "param":
-            self._update_param_row(event["name"], event["ptype"], event["value"])
+        if t == "params":
+            values = event["values"]
+            for name, (ptype, value) in values.items():
+                self._update_param_row(name, ptype, value)
             for card in self.cards.values():
-                if card.control["param"] == event["name"]:
-                    card.update_value(event["value"])
+                if card.control["param"] in values:
+                    card.update_value(values[card.control["param"]][1])
         elif t == "params_reset":
             self._refresh_params(event["params"])
         elif t == "vrcfury_followed":

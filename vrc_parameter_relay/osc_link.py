@@ -45,7 +45,7 @@ import urllib.request
 from typing import Any, Callable, Optional
 
 from pythonosc.dispatcher import Dispatcher
-from pythonosc.osc_server import ThreadingOSCUDPServer
+from pythonosc.osc_server import BlockingOSCUDPServer
 from pythonosc.udp_client import SimpleUDPClient
 from zeroconf import ServiceBrowser, ServiceInfo, Zeroconf
 
@@ -132,6 +132,24 @@ def _local_ip() -> Optional[str]:
         return None
 
 
+class OscReader(BlockingOSCUDPServer):
+    """Reads what VRChat streams: one thread, one value after the other.
+
+    An avatar with contacts, GPS or face tracking sends thousands of values a
+    second. A thread for each (python-osc's threading server) kept a whole CPU
+    core busy, and nothing said that two quick flips stay in order. The
+    handlers only store the value and pass it on, so one thread keeps up."""
+
+    BUFFER = 1 << 20    # holds a burst (an avatar loading) while we're busy
+
+    def server_bind(self) -> None:
+        try:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, self.BUFFER)
+        except OSError:
+            pass    # the system's own size, then
+        super().server_bind()
+
+
 class VrcLink:
     """Bidirectional OSC link to VRChat with OSCQuery discovery/advertising.
 
@@ -183,7 +201,7 @@ class VrcLink:
 
         self._zc: Optional[Zeroconf] = None
         self._infos: list[ServiceInfo] = []
-        self._osc_server: Optional[ThreadingOSCUDPServer] = None
+        self._osc_server: Optional[OscReader] = None
         self._http_server = None
         self._browser: Optional[ServiceBrowser] = None
         self._mdns_thread: Optional[threading.Thread] = None
@@ -271,7 +289,7 @@ class VrcLink:
         dispatcher.map("/avatar/change", self._handle_avatar_change, needs_reply_address=True)
         dispatcher.set_default_handler(self._handle_message, needs_reply_address=True)
         self._osc_server = _bind_with_fallback(
-            lambda host, port: ThreadingOSCUDPServer((host, port), dispatcher),
+            lambda host, port: OscReader((host, port), dispatcher),
             self.bind_host, int(self.store.settings.get("osc_in_port") or 0),
             "OSC", self.port_warnings, socket.SOCK_DGRAM, RESERVED_OSC_PORTS)
         self.osc_port = self._osc_server.socket.getsockname()[1]

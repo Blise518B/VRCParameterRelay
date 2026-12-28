@@ -289,6 +289,7 @@ class GuestServer:
         self._pw_fails: deque = deque(maxlen=PASSWORD_FAILS_GLOBAL)
         self._admin_status_seen = None  # last (vrchat_found, receiving) sent to panels
         self._param_pending: dict = {}  # name -> (value, ptype), flushed in batches
+        self._param_lock = threading.Lock()
         self._param_flush_handle = None
         self._thread: Optional[threading.Thread] = None
         self.on_guests = lambda n: None
@@ -1141,8 +1142,7 @@ class GuestServer:
             self.loop.call_soon_threadsafe(self._schedule, payload, False)
             return
         if event["t"] == "param":
-            self.loop.call_soon_threadsafe(
-                self._queue_param, event["name"], event["ptype"], event["value"])
+            self._queue_param(event["name"], event["ptype"], event["value"])
             return
         out = None
         if event["t"] in ("avatar", "board"):
@@ -1177,13 +1177,26 @@ class GuestServer:
     # collected and flushed as one batch per 50 ms (newest value wins).
 
     def _queue_param(self, name: str, ptype: str, value) -> None:
-        self._param_pending[name] = (value, ptype)
+        """From any thread. Only the first value of a batch wakes the loop:
+        VRChat can stream thousands a second."""
+        with self._param_lock:
+            first = not self._param_pending
+            self._param_pending[name] = (value, ptype)
+        if first:
+            try:
+                self.loop.call_soon_threadsafe(self._schedule_params)
+            except RuntimeError:    # the loop is closing: nobody left to tell
+                with self._param_lock:
+                    self._param_pending = {}
+
+    def _schedule_params(self) -> None:
         if self._param_flush_handle is None:
             self._param_flush_handle = self.loop.call_later(0.05, self._flush_params)
 
     def _flush_params(self) -> None:
         self._param_flush_handle = None
-        pending, self._param_pending = self._param_pending, {}
+        with self._param_lock:
+            pending, self._param_pending = self._param_pending, {}
         if not pending:
             return
         if self._admins:
