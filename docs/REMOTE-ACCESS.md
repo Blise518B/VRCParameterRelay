@@ -296,6 +296,7 @@ Things to know:
 | 404 from the proxy | hostname isn't in the config, or the path isn't in the allowlist |
 | 502 / connection refused from your proxy | app not running, wrong LAN IP, or Windows Firewall blocks port 3080 |
 | Page loads, board stays empty | WebSocket blocked — the proxy isn't passing upgrades through |
+| Cards control the avatar, but don't follow what you change in VRChat, and *Find* says nothing is coming in | VRChat isn't sending to the relay. Restart the relay; if that doesn't help, leave it open and restart VRChat |
 | Quest/phone VRChat never connects | *VRChat on another device* is off, the devices are on different networks, mDNS is blocked, or a firewall blocks the relay's OSC (UDP) / OSCQuery (TCP) ports |
 | Log: "port … is in use by another program — using a random port" | another program has that fixed port; pick a different one (the relay still works locally meanwhile) |
 | Can't open the admin panel from another computer | the web server is on this machine only: set `"web_lan": true` (or an own address) |

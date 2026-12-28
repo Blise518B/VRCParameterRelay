@@ -5,6 +5,11 @@ Mirrors real client behaviour:
   * serves an OSCQuery HTTP tree with HOST_INFO + avatar parameters
   * discovers other OSCQuery services (like VRC Parameter Relay), reads their
     HOST_INFO and streams /avatar/change + parameter values to them
+  * is as picky as VRChat's own library (vrc-oscquery-lib): it tries one
+    address of an announcement, whichever comes first, and ignores a name it
+    already knows until that one says goodbye. "First" is random on the wire,
+    so this one takes the address it can't use whenever there is one: an app
+    only connects if every address it announces works
   * receives OSC on its own port, prints "RECV SET ..." lines and echoes
     the new value back out (VRChat re-broadcasts changed parameters)
 
@@ -82,6 +87,7 @@ class FakeVRChat:
         self.remote = remote
         self.ip = lan_ip() if remote else "127.0.0.1"
         self.subscribers: dict[str, SimpleUDPClient] = {}  # "host:port" -> client
+        self.known: set[str] = set()  # service names seen and not said goodbye
         self.lock = threading.Lock()
         self.current = 0     # avatar being "worn" (OSC side)
         self.tree_index = 0  # avatar the HTTP tree describes (lags behind)
@@ -124,15 +130,21 @@ class FakeVRChat:
         info = zc.get_service_info(svc_type, name, timeout=3000)
         if not info or not info.port:
             return
-        host = "127.0.0.1"
-        if self.remote:
-            # another device can't reach an app's loopback address
-            lan = [a for a in info.parsed_addresses()
-                   if ":" not in a and not a.startswith("127.")]
-            if not lan:
-                log(f"[fake] {name} advertises no LAN address — unreachable")
+        with self.lock:
+            if name in self.known:
+                log(f"[fake] {name} is known already — ignored")
                 return
-            host = lan[0]
+            self.known.add(name)
+        # the worst pick first: loopback for another device, the LAN address
+        # for a VRChat on this PC (an app may listen on loopback only)
+        addresses = sorted((a for a in info.parsed_addresses() if ":" not in a),
+                           key=lambda a: a.startswith("127.") != self.remote)
+        if not addresses:
+            return
+        host = addresses[0]
+        if self.remote and host.startswith("127."):
+            log(f"[fake] {name} announces {host} — unreachable from another device")
+            return
         threading.Thread(target=self.subscribe, args=(name, host, info.port),
                          daemon=True).start()
 
@@ -141,6 +153,7 @@ class FakeVRChat:
 
     def remove_service(self, zc, svc_type, name) -> None:
         with self.lock:
+            self.known.discard(name)
             for key in [k for k in self.subscribers if k.startswith(name + "|")]:
                 del self.subscribers[key]
         log(f"[fake] unsubscribed {name}")
@@ -163,10 +176,10 @@ class FakeVRChat:
         with self.lock:
             if key in self.subscribers:
                 return
-            client = SimpleUDPClient(osc_ip if self.remote else "127.0.0.1", int(osc_port))
+            client = SimpleUDPClient(osc_ip, int(osc_port))
             self.subscribers[key] = client
             avatar = AVATARS[self.current]
-        log(f"[fake] subscribed {name} -> {osc_ip if self.remote else '127.0.0.1'}:{osc_port} "
+        log(f"[fake] subscribed {name} -> {osc_ip}:{osc_port} "
             f"(app: {host_info.get('NAME')})")
         time.sleep(0.3)
         client.send_message("/avatar/change", avatar["id"])

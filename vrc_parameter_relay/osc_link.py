@@ -6,6 +6,15 @@ Receiving (the OscGoesBrrr approach — no fighting over port 9001):
   * advertise both services via mDNS (_oscjson._tcp + _osc._udp)
   -> VRChat discovers us and streams /avatar/change + /avatar/parameters/*
      to our port, alongside any other OSC apps the user runs.
+  Two things about VRChat's side (vrc-oscquery-lib, MeaModDiscovery.cs):
+  * it takes the FIRST address of our mDNS answer and tries no other, and
+    zeroconf puts them in random order. So we announce exactly one address,
+    one we really listen on. Announcing 127.0.0.1 and the LAN address while
+    listening on loopback only left VRChat unable to reach us on about half
+    of all starts: cards worked, but nothing ever came back.
+  * it ignores a service name it already knows until that one says goodbye.
+    A relay that crashed never does, and VRChat would keep sending to its
+    old port. So every start announces itself under a new name.
 
 Sending:
   * discover VRChat's own "VRChat-Client-*" OSCQuery service, read its
@@ -27,6 +36,7 @@ from __future__ import annotations
 
 import json
 import logging
+import secrets
 import socket
 import sys
 import threading
@@ -111,7 +121,7 @@ def _bind_with_fallback(make, host: str, port: int, what: str, warnings: list,
 
 
 def _local_ip() -> Optional[str]:
-    """Best-effort LAN IP (some mDNS stacks dislike loopback-only records)."""
+    """Best-effort LAN IP."""
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("8.8.8.8", 80))
@@ -135,6 +145,7 @@ class VrcLink:
     def __init__(self, store, service_name: str = APP_NAME) -> None:
         self.store = store
         self.service_name = service_name
+        self.advertised_name = service_name  # with a tag of its own per start
 
         self.on_param: Callable = lambda *a: None
         self.on_avatar: Callable = lambda *a: None
@@ -188,6 +199,7 @@ class VrcLink:
 
     def start(self) -> None:
         self._gen += 1
+        self.advertised_name = f"{self.service_name}-{secrets.token_hex(3)}"
         settings = self.store.settings
         self.remote = bool(settings.get("osc_remote"))
         self._own_addrs = {a for a in (_local_ip(),) if a}
@@ -343,10 +355,10 @@ class VrcLink:
         osc_ip = "127.0.0.1"
         if self.remote and local_ip and not _is_loopback(local_ip) and local_ip != "0.0.0.0":
             osc_ip = local_ip
-        return oscquery.build_host_info(self.service_name, self.osc_port, osc_ip)
+        return oscquery.build_host_info(self.advertised_name, self.osc_port, osc_ip)
 
     def tree_node(self, path: str) -> Optional[dict]:
-        return oscquery.node_at(oscquery.build_advertise_tree(self.service_name), path)
+        return oscquery.node_at(oscquery.build_advertise_tree(self.advertised_name), path)
 
     def _start_http_server(self) -> None:
         self._http_server = _bind_with_fallback(
@@ -359,32 +371,33 @@ class VrcLink:
 
     # -- mDNS ------------------------------------------------------------------
 
+    def _announce_address(self) -> str:
+        """The one address we announce (see the module docstring: VRChat uses
+        the first it gets and tries no other). Same PC: loopback, the only
+        one we listen on. Other devices: the LAN address, which a VRChat on
+        this PC reaches just as well."""
+        return (_local_ip() if self.remote else None) or "127.0.0.1"
+
     def _start_mdns(self) -> None:
         try:
             self._zc = Zeroconf()
-            addresses = [socket.inet_aton("127.0.0.1")]
-            lan_ip = _local_ip()
-            if lan_ip:
-                # another device can only use the LAN address: list it first
-                # when it's invited (some clients just take the first one)
-                if self.remote:
-                    addresses.insert(0, socket.inet_aton(lan_ip))
-                else:
-                    addresses.append(socket.inet_aton(lan_ip))
-            hostname = socket.gethostname().split(".")[0]
+            name, address = self.advertised_name, self._announce_address()
+            # the host record is per start too, or a cached one from another
+            # start (or a second relay) could answer for this one
+            host = f"vrcrelay-{name.rsplit('-', 1)[-1]}.local."
             for svc_type, port in ((OSCJSON_TYPE, self.http_port), (OSCUDP_TYPE, self.osc_port)):
                 info = ServiceInfo(
                     svc_type,
-                    f"{self.service_name}.{svc_type}",
-                    addresses=addresses,
+                    f"{name}.{svc_type}",
+                    addresses=[socket.inet_aton(address)],
                     port=port,
                     properties={"txtvers": "1"},
-                    server=f"{hostname}-vrcrelay.local.",
+                    server=host,
                 )
                 self._zc.register_service(info, allow_name_change=True)
                 self._infos.append(info)
             self.advertised = True
-            log.info("mDNS advertised as %s", self.service_name)
+            log.info("mDNS advertised as %s at %s", name, address)
             self._browser = ServiceBrowser(self._zc, OSCJSON_TYPE, _VrcListener(self))
         except Exception as exc:  # mDNS blocked by firewall etc.
             log.warning("mDNS setup failed: %s: %s", type(exc).__name__, exc)
